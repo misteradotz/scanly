@@ -991,8 +991,8 @@ class ScanlyApp:
         elif kind == "bottom":
             self.bottom_img = img
             self.bottom_btn.config(text="2. Scan Bagian Bawah F4  ✓")
-            self.set_current(img, "Bagian bawah F4 terscan. Klik "
-                                  "'3. Gabung Otomatis jadi F4'.")
+            self.set_current(img, "Bagian bawah F4 terscan. Menggabungkan otomatis...")
+            self.root.after(300, self.merge_f4)
         elif kind == "preview":
             self.set_current(img, f"Preview {dpi} DPI selesai. Atur posisi "
                                   "dokumen bila perlu, lalu Scan A4 / F4.")
@@ -1009,14 +1009,17 @@ class ScanlyApp:
 
     # -- Smart Scan F4 ------------------------------------------------------
     def merge_f4(self) -> None:
+        if getattr(self, "_merging", False):
+            return
         if self.top_img is None or self.bottom_img is None:
             messagebox.showinfo(
                 APP_NAME,
                 "Butuh dua potongan dulu: scan/buka bagian atas dan bagian "
                 "bawah dokumen F4, baru klik Gabung Otomatis.")
             return
-        self.set_status("Menggabungkan F4, mohon tunggu...")
-        self.set_progress(50)
+        self._merging = True
+        self.set_status("Menggabungkan F4... 10%")
+        self.set_progress(10)
         self.root.update_idletasks()
         try:
             auto_overlap, auto_shift, score = detect_overlap(
@@ -1026,12 +1029,16 @@ class ScanlyApp:
             overlap = max(0, min(overlap,
                                  min(self.top_img.height,
                                      self.bottom_img.height)))
+            self.set_progress(80); self.set_status("Menggabungkan F4... 80%"); self.root.update_idletasks()
             result = stitch_images(self.top_img, self.bottom_img,
                                    overlap_px=overlap,
                                    x_shift_px=auto_shift)
         except Exception as exc:
+            self._merging = False
+            self.set_progress(0)
             messagebox.showerror(APP_NAME, f"Penggabungan gagal: {exc}")
             return
+        self._merging = False
         self.set_progress(100)
         self.set_current(
             result.image,
