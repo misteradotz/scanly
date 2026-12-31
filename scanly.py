@@ -1231,7 +1231,16 @@ def main(argv: list[str] | None = None) -> int:
         src = Path(__file__).resolve().parent / "scanly.png"
         dst_dir = Path.home() / ".local/share/icons/hicolor/512x512/apps"
         dst_dir.mkdir(parents=True, exist_ok=True)
-        if src.exists(): _sh.copyfile(src, dst_dir / "scanly.png")
+        icon_name = f"scanly-{APP_VERSION}.png"
+        if src.exists():
+            _sh.copyfile(src, dst_dir / "scanly.png")
+            _sh.copyfile(src, dst_dir / icon_name)
+            desk = Path.home() / ".local/share/applications/scanly.desktop"
+            if desk.exists():
+                lines=[]
+                for line in desk.read_text().splitlines():
+                    lines.append(f"Icon={dst_dir / icon_name}" if line.startswith("Icon=") else line)
+                desk.write_text("\n".join(lines)+"\n")
     except Exception:
         pass
     root = tk.Tk()
