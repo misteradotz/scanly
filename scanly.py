@@ -107,8 +107,11 @@ def fetch_latest_version(url: str = UPDATE_VERSION_URL,
                          timeout: float = 6.0) -> str:
     """Ambil nomor versi terbaru dari GitHub. Melempar Exception bila gagal
     (offline, timeout, dsb.) agar pemanggil bisa diam saja."""
+    import time as _time
+    sep = "&" if "?" in url else "?"
     request = urllib.request.Request(
-        url, headers={"User-Agent": f"Scanly/{APP_VERSION}"})
+        f"{url}{sep}t={int(_time.time())}",
+        headers={"User-Agent": f"Scanly/{APP_VERSION}", "Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         text = response.read(256).decode("utf-8", "replace").strip()
     if not text or not any(ch.isdigit() for ch in text):
