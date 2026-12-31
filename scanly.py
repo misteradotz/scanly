@@ -591,8 +591,18 @@ class ScanlyApp:
 
     # -- tampilan -----------------------------------------------------------
     def _build_ui(self) -> None:
-        left = ttk.Frame(self.root, padding=10)
-        left.pack(side="left", fill="y")
+        left_outer = ttk.Frame(self.root)
+        left_outer.pack(side="left", fill="y")
+        left_canvas = tk.Canvas(left_outer, width=300, highlightthickness=0)
+        left_scroll = ttk.Scrollbar(left_outer, orient="vertical", command=left_canvas.yview)
+        left_canvas.configure(yscrollcommand=left_scroll.set)
+        left_canvas.pack(side="left", fill="y", expand=True)
+        left_scroll.pack(side="right", fill="y")
+        left = ttk.Frame(left_canvas, padding=10)
+        left_window = left_canvas.create_window((0, 0), window=left, anchor="nw")
+        left.bind("<Configure>", lambda _e: left_canvas.configure(scrollregion=left_canvas.bbox("all")))
+        left_canvas.bind("<Configure>", lambda e: left_canvas.itemconfigure(left_window, width=e.width))
+        left_canvas.bind_all("<MouseWheel>", lambda e: left_canvas.yview_scroll(int(-e.delta/120) or (-1 if e.delta>0 else 1), "units"))
         right = ttk.Frame(self.root, padding=10)
         right.pack(side="right", fill="both", expand=True)
 
@@ -820,7 +830,11 @@ class ScanlyApp:
                 font=("TkDefaultFont", 13),
                 text="Belum ada hasil scan.\n\nScan A4, Smart Scan F4, buka gambar,\natau coba Mode Demo F4.")
             return
-        from PIL import ImageTk
+        try:
+            from PIL import ImageTk
+        except Exception:
+            self.canvas.create_text(self.canvas.winfo_width()//2, self.canvas.winfo_height()//2, justify="center", fill="#b00020", text="Komponen penampil gambar belum terpasang.\nJalankan lagi: bash install.sh")
+            return
         w = max(self.canvas.winfo_width() - 16, 100)
         h = max(self.canvas.winfo_height() - 16, 100)
         preview = ImageOps.contain(self.current, (w, h), Image.LANCZOS)

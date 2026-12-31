@@ -30,7 +30,7 @@ def main() -> int:
     assert is_newer("2.0.0", "1.9.9")
     assert not is_newer("1.0.0", "1.0.0")
     assert not is_newer("0.9.9", "1.0.0")
-    assert APP_VERSION == "1.0.0", APP_VERSION
+    assert APP_VERSION == Path("VERSION").read_text().strip(), APP_VERSION
     print("[versi] parse & banding versi benar, APP_VERSION =", APP_VERSION)
 
     with tempfile.TemporaryDirectory() as tmp:

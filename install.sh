@@ -9,7 +9,7 @@ echo "=== Scanly: memasang paket yang dibutuhkan ==="
 echo "Kamu mungkin diminta kata sandi Linux (bila ada). Ini wajar."
 sudo apt-get update
 # Paket inti: scanner (SANE), GUI (Tkinter), gambar (Pillow), hitung (NumPy).
-sudo apt-get install -y sane-utils python3 python3-tk python3-pil python3-numpy
+sudo apt-get install -y sane-utils python3 python3-tk python3-pil python3-pil.imagetk python3-numpy
 # OCR opsional: tesseract + bahasa Indonesia bila tersedia di repo.
 sudo apt-get install -y tesseract-ocr || echo "Tesseract tidak terpasang; OCR akan nonaktif, scan tetap jalan."
 sudo apt-get install -y tesseract-ocr-ind || echo "Bahasa Indonesia untuk OCR tidak tersedia; OCR memakai bahasa Inggris."
@@ -51,6 +51,13 @@ echo "Scanly $(cat VERSION 2>/dev/null || echo '') terpasang. Update berikutnya"
 echo "otomatis: saat Scanly dibuka dan online, versi baru dari GitHub"
 echo "ditawarkan untuk dipasang; hasil scan kamu tidak dihapus."
 echo
+# Izin scanner: grup scanner/lp + aturan udev Epson L3210.
+sudo groupadd -f scanner || true
+sudo usermod -aG scanner,lp "$USER" || true
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04b8", ATTR{idProduct}=="1188", MODE="0666", GROUP="scanner"' | sudo tee /etc/udev/rules.d/60-scanly-epson.rules >/dev/null || true
+sudo udevadm control --reload-rules 2>/dev/null || true
+sudo udevadm trigger 2>/dev/null || true
+
 echo "Jangan lupa: izinkan perangkat USB Epson ke Linux di"
 echo "Pengaturan Chromebook > Lanjutan > Developer > Lingkungan pengembangan Linux > USB."
 echo "Lalu cek scanner dengan perintah:  scanimage -L"
