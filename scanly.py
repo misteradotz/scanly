@@ -283,7 +283,7 @@ def detect_overlap(top: Image.Image, bottom: Image.Image,
     # Tahap penyempurnaan: cari lagi di sekitar hasil kasar dengan tinggi
     # piksel asli (lebar saja yang dikecilkan) agar overlap tepat sampai
     # hitungan piksel, bukan meleset beberapa piksel karena pengecilan.
-    def gray_width_only(img: Image.Image, target: int = 800) -> np.ndarray:
+    def gray_width_only(img: Image.Image, target: int = 500) -> np.ndarray:
         gray = img.convert("L")
         if gray.width > target:
             gray = gray.resize((target, gray.height), Image.LANCZOS)
@@ -295,8 +295,8 @@ def detect_overlap(top: Image.Image, bottom: Image.Image,
     width_scale = fwidth / top.width
     fa_edge = np.abs(np.diff(fa, axis=0, prepend=fa[:1]))
     fb_edge = np.abs(np.diff(fb, axis=0, prepend=fb[:1]))
-    search_ov = max(4, int(3 / scale))
-    search_sh = max(3, int(2 / scale))
+    search_ov = max(4, int(1.5 / scale))
+    search_sh = max(3, int(1 / scale))
     best_fine = (float("inf"), overlap_px, x_shift_px)
     for cand_overlap in range(max(4, overlap_px - search_ov),
                               overlap_px + search_ov + 1):
@@ -1017,6 +1017,9 @@ class ScanlyApp:
                 "Butuh dua potongan dulu: scan/buka bagian atas dan bagian "
                 "bawah dokumen F4, baru klik Gabung Otomatis.")
             return
+        self.set_status("Menggabungkan F4, mohon tunggu...")
+        self.set_progress(50)
+        self.root.update_idletasks()
         try:
             auto_overlap, auto_shift, score = detect_overlap(
                 self.top_img, self.bottom_img)
@@ -1031,6 +1034,7 @@ class ScanlyApp:
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Penggabungan gagal: {exc}")
             return
+        self.set_progress(100)
         self.set_current(
             result.image,
             f"F4 tergabung: {result.image.width} x {result.image.height} "
