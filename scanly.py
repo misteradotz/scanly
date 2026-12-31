@@ -460,7 +460,7 @@ def find_scanners(timeout: int = 30) -> list[Scanner]:
 
 
 def scan_page(device: str, mode: str = "Color", dpi: int = 300,
-              timeout: int = 300) -> Image.Image:
+              timeout: int = 300, progress=None) -> Image.Image:
     """Scan satu halaman A4 dari scanner. Melempar RuntimeError bila gagal."""
     exe = shutil.which("scanimage")
     if not exe:
@@ -471,6 +471,7 @@ def scan_page(device: str, mode: str = "Color", dpi: int = 300,
     if device:
         cmd += ["-d", device]
     cmd += [
+        "--progress",
         "--format=png",
         f"--mode={mode}",
         f"--resolution={dpi}",
@@ -482,20 +483,45 @@ def scan_page(device: str, mode: str = "Color", dpi: int = 300,
     for part in cmd:
         flat_cmd.extend(part.split(" ") if part.startswith("-x ")
                         or part.startswith("-y ") else [part])
+    import re, time
     try:
-        proc = subprocess.run(flat_cmd, capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("Scan terlalu lama dan dihentikan. "
-                           "Periksa kabel USB dan coba lagi.") from exc
+        proc = subprocess.Popen(flat_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out_chunks=[]; err_chunks=[]
+        def read_out():
+            while True:
+                chunk=proc.stdout.read(65536)
+                if not chunk: break
+                out_chunks.append(chunk)
+        def read_err():
+            buf=b""
+            while True:
+                chunk=proc.stderr.read(1024)
+                if not chunk: break
+                err_chunks.append(chunk); buf+=chunk
+                for m in re.finditer(rb"Progress:\s*(\d+(?:\.\d+)?)%", buf):
+                    if progress:
+                        try: progress(min(100.0, float(m.group(1))))
+                        except Exception: pass
+                buf=buf[-200:]
+        import threading as _th
+        t1=_th.Thread(target=read_out,daemon=True); t2=_th.Thread(target=read_err,daemon=True)
+        t1.start(); t2.start()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill(); proc.wait()
+            raise RuntimeError("Scan terlalu lama dan dihentikan. Periksa kabel USB dan coba lagi.")
+        t1.join(5); t2.join(5)
+        stdout=b"".join(out_chunks); stderr=b"".join(err_chunks)
     except OSError as exc:
         raise RuntimeError(f"Tidak bisa menjalankan scanimage: {exc}") from exc
-    if proc.returncode != 0 or not proc.stdout:
-        detail = (proc.stderr or b"").decode("utf-8", "replace").strip()
+    if proc.returncode != 0 or not stdout:
+        detail = stderr.decode("utf-8", "replace").strip()
         raise RuntimeError(
             "Scanner gagal memindai. Pastikan scanner menyala, kabel USB "
             "terpasang, dan perangkat USB sudah diizinkan ke Linux di "
             "pengaturan Chromebook." + (f"\n\nDetail: {detail}" if detail else ""))
-    return Image.open(io.BytesIO(proc.stdout)).convert("RGB")
+    return Image.open(io.BytesIO(stdout)).convert("RGB")
 
 
 def ocr_image(img: Image.Image, lang: str = "ind+eng") -> str:
@@ -708,6 +734,11 @@ class ScanlyApp:
         self.status_var = tk.StringVar(value="")
         ttk.Label(right, textvariable=self.status_var, wraplength=760,
                   foreground="#333333").pack(anchor="w")
+        prog_row = ttk.Frame(right); prog_row.pack(fill="x", pady=(4,0))
+        self.progress = ttk.Progressbar(prog_row, orient="horizontal", mode="determinate", maximum=100)
+        self.progress.pack(side="left", fill="x", expand=True)
+        self.progress_label = ttk.Label(prog_row, text="0%", width=6)
+        self.progress_label.pack(side="left", padx=(6,0))
 
     def _seam_label(self) -> None:
         value = int(self.seam_var.get())
@@ -715,6 +746,10 @@ class ScanlyApp:
 
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
+
+    def set_progress(self, pct: float) -> None:
+        pct=max(0.0,min(100.0,pct)); self.progress["value"]=pct
+        self.progress_label.config(text=f"{pct:.0f}%")
 
     # -- pembaruan otomatis -------------------------------------------------
     def check_for_update(self, auto: bool = False) -> None:
@@ -884,11 +919,12 @@ class ScanlyApp:
         mode = self.mode_var.get()
         dpi = 150 if kind == "preview" else int(self.dpi_var.get())
         self._busy = True
+        self.set_progress(0)
         self.set_status("Sedang memindai... jangan gerakkan dokumen.")
 
         def work() -> None:
             try:
-                img = scan_page(device, mode=mode, dpi=dpi)
+                img = scan_page(device, mode=mode, dpi=dpi, progress=lambda pct: self.root.after(0, lambda p=pct: self.set_progress(p)))
                 self.root.after(0, lambda: self._scan_done(kind, img, dpi))
             except Exception as exc:  # tampilkan pesan ramah ke pengguna
                 self.root.after(0, lambda: self._scan_failed(str(exc)))
@@ -897,6 +933,7 @@ class ScanlyApp:
 
     def _scan_done(self, kind: str, img: Image.Image, dpi: int) -> None:
         self._busy = False
+        self.set_progress(100)
         if kind == "top":
             self.top_img = img
             self.top_btn.config(text="1. Scan Bagian Atas F4  ✓")
@@ -916,6 +953,7 @@ class ScanlyApp:
 
     def _scan_failed(self, message: str) -> None:
         self._busy = False
+        self.set_progress(0)
         self.set_status("Scan gagal.")
         messagebox.showerror(APP_NAME, message)
 
