@@ -1207,6 +1207,15 @@ def main(argv: list[str] | None = None) -> int:
         print("Tkinter belum terpasang. Jalankan ./install.sh dulu, "
               "atau pasang paket python3-tk.", file=sys.stderr)
         return 1
+    # Sinkronkan ikon shortcut dengan ikon aplikasi terbaru.
+    try:
+        import shutil as _sh
+        src = Path(__file__).resolve().parent / "scanly.png"
+        dst_dir = Path.home() / ".local/share/icons/hicolor/512x512/apps"
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        if src.exists(): _sh.copyfile(src, dst_dir / "scanly.png")
+    except Exception:
+        pass
     root = tk.Tk()
     ScanlyApp(root)
     root.mainloop()
