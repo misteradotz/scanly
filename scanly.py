@@ -401,7 +401,7 @@ def _refine_candidate(top: Image.Image, bottom: Image.Image,
     ha_m, hb_m = top_m.height, bottom_m.height
     overlap_m = ha_m - dy_est * scale
     strip_h = int(min(max(overlap_m + 2 * window * scale + 40, 160),
-                      ha_m, hb_m, 900))
+                      ha_m, hb_m, 600))
     a_y0 = int(np.clip(round(dy_est * scale + overlap_m / 2 - strip_h / 2),
                        0, max(0, ha_m - strip_h)))
     b_y0 = int(np.clip(round(overlap_m / 2 - strip_h / 2),
@@ -463,7 +463,7 @@ def _pixel_refine(top: Image.Image, bottom: Image.Image,
 
 def detect_alignment(top: Image.Image, bottom: Image.Image,
                      min_overlap_ratio: float = 0.04,
-                     max_overlap_ratio: float = 0.65) -> Alignment:
+                     max_overlap_ratio: float = 0.96) -> Alignment:
     """Cari overlap, geser mendatar, dan koreksi rotasi potongan bawah.
 
     Dokumen yang diletakkan ulang di kaca scanner hampir selalu miring
@@ -474,6 +474,11 @@ def detect_alignment(top: Image.Image, bottom: Image.Image,
     kandidat dari berbagai sudut, lalu kandidat dinilai ulang dengan
     skor robust pada resolusi lebih tinggi sebelum pemenang dipilih.
     Semua tahap memakai gambar kecil + FFT, tetap ringan (<15 detik).
+
+    Overlap boleh sampai 96% tinggi potongan: dokumen F4 hanya 33 mm
+    lebih panjang dari kaca A4, jadi dua scan yang benar justru
+    tumpang tindih sekitar 90%. Batas lama 65% memaksa sambungan ke
+    posisi yang salah dan hasilnya dobel di tengah.
     """
     width = top.width
     ha, hb = top.height, bottom.height
@@ -511,7 +516,7 @@ def detect_alignment(top: Image.Image, bottom: Image.Image,
                and abs(hyp[3] - k[3]) <= 36 for k in kept):
             continue
         kept.append(hyp)
-        if len(kept) >= 10:
+        if len(kept) >= 6:
             break
 
     # Nilai ulang kandidat pada resolusi menengah dengan skor robust.
@@ -525,7 +530,7 @@ def detect_alignment(top: Image.Image, bottom: Image.Image,
 
     # Haluskan sudut kandidat teratas (langkah 0,125 derajat).
     finalists = []
-    for _robust, angle, dy_est, dx_est in refined[:3]:
+    for _robust, angle, dy_est, dx_est in refined[:2]:
         for delta in (-0.375, -0.25, -0.125, 0.0, 0.125, 0.25, 0.375):
             cand_angle = float(np.clip(angle + delta, -2.5, 2.5))
             robust, dy_r, dx_r = _refine_candidate(
@@ -563,7 +568,7 @@ def detect_alignment(top: Image.Image, bottom: Image.Image,
 
 def detect_overlap(top: Image.Image, bottom: Image.Image,
                    min_overlap_ratio: float = 0.04,
-                   max_overlap_ratio: float = 0.65) -> tuple[int, int, float]:
+                   max_overlap_ratio: float = 0.96) -> tuple[int, int, float]:
     """Cari overlap + geser mendatar terbaik (tanpa info rotasi).
 
     Dipertahankan untuk pemanggil lama; penggabungan sebenarnya memakai
@@ -692,10 +697,32 @@ def fit_to_f4(img: Image.Image, dpi: int = 300) -> Image.Image:
     return canvas
 
 
-def save_image(img: Image.Image, path: str | Path, dpi: int = 300,
-               as_f4: bool = True) -> Path:
-    """Simpan gambar sebagai JPG/PNG/PDF. PDF memakai ukuran halaman F4."""
+SAVE_FORMATS = {"PDF": ".pdf", "JPG": ".jpg", "PNG": ".png"}
+
+
+def resolve_save_path(path: str | Path, fmt: str | None = None) -> Path:
+    """Tentukan nama file akhir dari pilihan format pengguna.
+
+    Format pilihan selalu menang: nama tanpa ekstensi diberi ekstensi
+    format itu, dan ekstensi lain diganti. Tanpa format eksplisit,
+    ekstensi nama file yang dipakai (bawaan PDF bila tidak ada).
+    Dialog simpan bawaan Tkinter tidak mengembalikan jenis file yang
+    dipilih dan selalu menempelkan defaultextension, sehingga memilih
+    JPG/PNG di dialog lama tetap menghasilkan file .pdf.
+    """
     path = Path(path)
+    if fmt:
+        ext = SAVE_FORMATS[fmt.upper().lstrip(".")]
+        return path.with_suffix(ext)
+    if path.suffix.lower() in (".jpg", ".jpeg", ".png", ".pdf"):
+        return path
+    return path.with_suffix(".pdf")
+
+
+def save_image(img: Image.Image, path: str | Path, dpi: int = 300,
+               as_f4: bool = True, fmt: str | None = None) -> Path:
+    """Simpan gambar sebagai JPG/PNG/PDF. PDF memakai ukuran halaman F4."""
+    path = resolve_save_path(path, fmt)
     suffix = path.suffix.lower()
     out = fit_to_f4(img, dpi) if as_f4 else img.convert("RGB")
     if suffix in (".jpg", ".jpeg"):
@@ -1629,20 +1656,60 @@ class ScanlyApp:
     def save_current(self) -> None:
         if not self._need_current():
             return
-        path = filedialog.asksaveasfilename(
-            title="Simpan hasil scan (ukuran F4)",
-            defaultextension=".pdf",
-            filetypes=[("PDF F4", "*.pdf"), ("JPG F4", "*.jpg"),
-                       ("PNG F4", "*.png")])
-        if not path:
-            return
-        try:
-            saved = save_image(self.current, path,
-                               dpi=int(self.dpi_var.get()), as_f4=True)
-        except Exception as exc:
-            messagebox.showerror(APP_NAME, f"Gagal menyimpan: {exc}")
-            return
-        self.set_status(f"Tersimpan sebagai dokumen F4: {saved}")
+        # Dialog sendiri dengan pilihan format yang jelas. Dialog simpan
+        # bawaan tidak memberi tahu jenis file yang dipilih pengguna dan
+        # selalu menempelkan ekstensi bawaan (.pdf), jadi pilihan JPG/PNG
+        # di sana tidak pernah benar-benar tersimpan sebagai JPG/PNG.
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Simpan hasil scan (ukuran F4)")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        fmt_var = tk.StringVar(value="PDF")
+        name_var = tk.StringVar(value="hasil-scan")
+        folder_var = tk.StringVar(value=str(Path.home()))
+        ttk.Label(dialog, text="Format:").grid(row=0, column=0, sticky="w", padx=10, pady=(10, 2))
+        fmt_row = ttk.Frame(dialog)
+        fmt_row.grid(row=0, column=1, sticky="w", pady=(10, 2))
+        for fmt in ("PDF", "JPG", "PNG"):
+            ttk.Radiobutton(fmt_row, text=fmt, value=fmt,
+                            variable=fmt_var).pack(side="left", padx=4)
+        ttk.Label(dialog, text="Nama file:").grid(row=1, column=0, sticky="w", padx=10, pady=2)
+        ttk.Entry(dialog, textvariable=name_var, width=36).grid(
+            row=1, column=1, sticky="w", pady=2)
+        ttk.Label(dialog, text="Folder:").grid(row=2, column=0, sticky="w", padx=10, pady=2)
+        folder_row = ttk.Frame(dialog)
+        folder_row.grid(row=2, column=1, sticky="w", pady=2)
+        ttk.Entry(folder_row, textvariable=folder_var, width=28).pack(side="left")
+        def pilih_folder() -> None:
+            chosen = filedialog.askdirectory(parent=dialog,
+                                             initialdir=folder_var.get())
+            if chosen:
+                folder_var.set(chosen)
+        ttk.Button(folder_row, text="Pilih...", command=pilih_folder).pack(
+            side="left", padx=4)
+        def simpan() -> None:
+            name = name_var.get().strip() or "hasil-scan"
+            target = resolve_save_path(Path(folder_var.get()) / name,
+                                       fmt_var.get())
+            if target.exists() and not messagebox.askyesno(
+                    APP_NAME, f"File {target.name} sudah ada. Timpa?",
+                    parent=dialog):
+                return
+            try:
+                saved = save_image(self.current, target,
+                                   dpi=int(self.dpi_var.get()), as_f4=True,
+                                   fmt=fmt_var.get())
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, f"Gagal menyimpan: {exc}",
+                                     parent=dialog)
+                return
+            dialog.destroy()
+            self.set_status(f"Tersimpan sebagai dokumen F4: {saved}")
+            self.notify_done("Scanly selesai", f"Tersimpan: {saved}")
+        btn_row = ttk.Frame(dialog)
+        btn_row.grid(row=3, column=0, columnspan=2, pady=10)
+        ttk.Button(btn_row, text="Simpan", command=simpan).pack(side="left", padx=4)
+        ttk.Button(btn_row, text="Batal", command=dialog.destroy).pack(side="left", padx=4)
 
     def do_ocr(self) -> None:
         if not self._need_current():

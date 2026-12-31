@@ -13,7 +13,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from scanly import (enhance_image, fit_to_f4, make_demo_document,
-                       save_image, split_for_demo, stitch_images)
+                       resolve_save_path, save_image, split_for_demo,
+                       stitch_images)
 
 
 def test_exact_overlap() -> None:
@@ -221,6 +222,34 @@ def test_document_background_clean() -> None:
     assert p90 >= 252
 
 
+def test_huge_overlap_f4() -> None:
+    """Overlap ~92%: kasus scan F4 asli pengguna.
+
+    F4 hanya 33 mm lebih panjang dari kaca A4, jadi dua potongan yang
+    benar tumpang tindih sekitar 90% tinggi potongan. Batas overlap
+    lama 65% memaksa sambungan salah dan hasil dobel di tengah.
+    """
+    doc = make_periodic_table(width=2480, height=4212)
+    top = doc.crop((0, 0, doc.width, 3898))
+    bottom = doc.crop((0, 314, doc.width, doc.height))
+    start = time.time()
+    result = stitch_images(top, bottom)
+    elapsed = time.time() - start
+    print(f"[overlap 92%] terdeteksi overlap {result.overlap_px} "
+          f"(seharusnya 3584), shift {result.x_shift_px}, "
+          f"{elapsed:.2f} detik")
+    assert abs(result.overlap_px - 3584) <= 4
+    assert abs(result.x_shift_px) <= 4
+    assert abs(result.image.height - doc.height) <= 4
+    got = np.asarray(result.image, dtype=np.int16)
+    want = np.asarray(doc, dtype=np.int16)
+    h = min(got.shape[0], want.shape[0])
+    diff = np.abs(got[100:h - 100, 300:2100]
+                  - want[100:h - 100, 300:2100]).mean()
+    print(f"[overlap 92%] selisih piksel rata-rata {diff:.3f}")
+    assert diff < 2.0
+
+
 def test_manual_overlap() -> None:
     doc = make_demo_document(width=800, height=1200)
     top, bottom = split_for_demo(doc, overlap=200)
@@ -241,6 +270,18 @@ def test_save_f4() -> None:
             path = save_image(doc, Path(tmp) / name, dpi=150)
             assert path.exists() and path.stat().st_size > 1000
             print(f"[F4] {name} tersimpan ({path.stat().st_size} byte)")
+        # Pilihan format harus menang atas nama file: tanpa ekstensi
+        # maupun ekstensi lain, hasil tersimpan sesuai format pilihan.
+        for fmt, ext, magic in (("JPG", ".jpg", b"\xff\xd8"),
+                                ("PNG", ".png", b"\x89PNG"),
+                                ("PDF", ".pdf", b"%PDF")):
+            for name in ("tanpa-ekstensi", "salah.pdf"):
+                path = save_image(doc, Path(tmp) / name, dpi=150, fmt=fmt)
+                assert path.suffix == ext, (fmt, name, path)
+                assert path.read_bytes()[:len(magic)] == magic
+            print(f"[simpan] format {fmt} tersimpan sebagai {ext}")
+        assert resolve_save_path("a/b", "JPG").suffix == ".jpg"
+        assert resolve_save_path("a/b.png", "PDF").suffix == ".pdf"
 
 
 if __name__ == "__main__":
@@ -249,6 +290,7 @@ if __name__ == "__main__":
     test_landscape_large_shift()
     test_periodic_table_rotation()
     test_document_background_clean()
+    test_huge_overlap_f4()
     test_manual_overlap()
     test_save_f4()
     print("SEMUA UJI GABUNG LULUS")
