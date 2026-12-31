@@ -524,8 +524,19 @@ def scan_page(device: str, mode: str = "Color", dpi: int = 300,
     return Image.open(io.BytesIO(stdout)).convert("RGB")
 
 
-def enhance_image(img: Image.Image) -> Image.Image:
-    """Perjelas hasil scan: putihkan latar, naikkan kontras, pertajam."""
+def enhance_image(img: Image.Image, jenis: str = "Dokumen") -> Image.Image:
+    """Perjelas hasil scan menurut jenis: Dokumen, Foto, atau Otomatis."""
+    if jenis == "Otomatis":
+        small = img.convert("RGB").resize((80, 80))
+        px = list(small.getdata())
+        colorfulness = sum(max(c)-min(c) for c in px) / max(len(px),1)
+        jenis = "Foto" if colorfulness > 28 else "Dokumen"
+    if jenis == "Foto":
+        out = img.convert("RGB")
+        out = ImageEnhance.Color(out).enhance(1.05)
+        out = ImageEnhance.Contrast(out).enhance(1.04)
+        out = ImageEnhance.Sharpness(out).enhance(1.35)
+        return out.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=3))
     out = img.convert("RGB").filter(ImageFilter.MedianFilter(size=3))
     # Putihkan latar: piksel terang mendekati putih dijadikan putih bersih,
     # tanpa mengangkat bintik kotoran seperti autocontrast agresif.
@@ -677,6 +688,10 @@ class ScanlyApp:
                      state="readonly", width=7).pack(side="left", padx=4)
         self.enhance_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(left, text="Perjelas hasil otomatis", variable=self.enhance_var).pack(anchor="w", pady=(8,0))
+        jenis_row = ttk.Frame(left); jenis_row.pack(fill="x", pady=(6,0))
+        ttk.Label(jenis_row, text="Jenis:").pack(side="left")
+        self.jenis_var = tk.StringVar(value="Dokumen")
+        ttk.Combobox(jenis_row, textvariable=self.jenis_var, values=["Dokumen","Foto","Otomatis"], state="readonly", width=12).pack(side="left", padx=4)
 
         ttk.Separator(left).pack(fill="x", pady=12)
         ttk.Label(left, text="Scan biasa (A4)", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
@@ -960,11 +975,11 @@ class ScanlyApp:
         if self.current is None:
             messagebox.showinfo(APP_NAME, "Belum ada hasil scan untuk diperjelas.")
             return
-        self.set_current(enhance_image(self.current), "Hasil diperjelas: latar diputihkan, kontras dan ketajaman dinaikkan.")
+        self.set_current(enhance_image(self.current, self.jenis_var.get()), "Hasil diperjelas: latar diputihkan, kontras dan ketajaman dinaikkan.")
 
     def _scan_done(self, kind: str, img: Image.Image, dpi: int) -> None:
         if getattr(self, "enhance_var", None) is not None and self.enhance_var.get() :
-            img = enhance_image(img)
+            img = enhance_image(img, self.jenis_var.get())
         self._busy = False
         self.set_progress(100)
         if kind == "top":
