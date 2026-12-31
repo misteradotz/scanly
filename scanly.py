@@ -526,11 +526,14 @@ def scan_page(device: str, mode: str = "Color", dpi: int = 300,
 
 def enhance_image(img: Image.Image) -> Image.Image:
     """Perjelas hasil scan: putihkan latar, naikkan kontras, pertajam."""
-    out = ImageOps.autocontrast(img.convert("RGB"), cutoff=1)
-    out = ImageEnhance.Brightness(out).enhance(1.06)
-    out = ImageEnhance.Contrast(out).enhance(1.18)
-    out = ImageEnhance.Sharpness(out).enhance(1.8)
-    out = out.filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=2))
+    out = img.convert("RGB").filter(ImageFilter.MedianFilter(size=3))
+    # Putihkan latar: piksel terang mendekati putih dijadikan putih bersih,
+    # tanpa mengangkat bintik kotoran seperti autocontrast agresif.
+    lut = [255 if i >= 235 else int(i * 255 / 235) for i in range(256)]
+    out = out.point(lut * 3)
+    out = ImageEnhance.Contrast(out).enhance(1.08)
+    out = ImageEnhance.Sharpness(out).enhance(1.5)
+    out = out.filter(ImageFilter.UnsharpMask(radius=2, percent=80, threshold=3))
     return out
 
 
