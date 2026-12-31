@@ -960,7 +960,7 @@ class ScanlyApp:
         self.set_current(enhance_image(self.current), "Hasil diperjelas: latar diputihkan, kontras dan ketajaman dinaikkan.")
 
     def _scan_done(self, kind: str, img: Image.Image, dpi: int) -> None:
-        if getattr(self, "enhance_var", None) is not None and self.enhance_var.get() and kind != "preview":
+        if getattr(self, "enhance_var", None) is not None and self.enhance_var.get() :
             img = enhance_image(img)
         self._busy = False
         self.set_progress(100)
