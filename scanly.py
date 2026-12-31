@@ -936,6 +936,156 @@ def scan_page(device: str, mode: str = "Color", dpi: int = 300,
     return Image.open(io.BytesIO(stdout)).convert("RGB")
 
 
+def _flatten_background(img: Image.Image) -> Image.Image:
+    """Ratakan bayangan latar (lipatan kertas, tepi scanner) mode Dokumen.
+
+    Latar diperkirakan dari gambar yang dikecilkan lalu dimedian besar,
+    kemudian gambar diterangkan sebanding latarnya (dibatasi 15% supaya
+    goresan huruf tipis tidak ikut pudar). Tinta hitam tetap hitam.
+    """
+    w, h = img.size
+    if min(w, h) < 200:
+        return img
+    small = img.convert("L").resize((max(1, w // 16), max(1, h // 16)),
+                                     Image.BOX)
+    small = small.filter(ImageFilter.MedianFilter(15))
+    bg = np.asarray(small.resize((w, h), Image.BICUBIC), dtype=np.float32)
+    factor = np.clip(255.0 / np.maximum(bg, 1.0), 1.0, 1.15)
+    arr = np.asarray(img, dtype=np.float32) * factor[:, :, None]
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
+def _clean_document_artifacts(img: Image.Image) -> Image.Image:
+    """Hapus bintik hitam terisolasi dan kotoran tepi hasil scan.
+
+    Komponen tinta dicari dengan run-length labeling. Yang dihapus hanya
+    komponen kecil yang jauh dari tinta lain (bintik debu), komponen
+    agak besar di dekat tepi, dan garis tipis miring di tepi (bekas
+    tepi kertas/scanner). Titik pada angka (3.770.600), titik huruf i,
+    dan garis tabel selamat karena berdekatan/terhubung dengan tinta
+    lain. Jalur tepi terluar diputihkan bila isinya nyaris kosong.
+    """
+    arr = np.asarray(img).copy()
+    gray = np.asarray(img.convert("L"))
+    h, w = gray.shape
+    if min(w, h) < 100:
+        return img
+    scale = min(w, h) / 2500.0
+    mask = gray < 190
+
+    # --- run-length labeling (8-konektivitas antar baris) ---
+    parent: list[int] = []
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    runs: list[tuple[int, int, int]] = []
+    prev: list[tuple[int, int, int]] = []
+    for y in range(h):
+        d = np.diff(np.concatenate(([0], mask[y].view(np.int8), [0])))
+        cur: list[tuple[int, int, int]] = []
+        j = 0
+        for x0, x1 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+            rid = len(parent)
+            parent.append(rid)
+            runs.append((y, int(x0), int(x1)))
+            while j < len(prev) and prev[j][2] < x0 - 1:
+                j += 1
+            k = j
+            while k < len(prev) and prev[k][1] <= x1:
+                ra, rb = find(rid), find(prev[k][0])
+                if ra != rb:
+                    parent[rb] = ra
+                k += 1
+            cur.append((rid, int(x0), int(x1)))
+        prev = cur
+    if not runs:
+        return img
+    roots = np.array([find(i) for i in range(len(runs))])
+    _, inv = np.unique(roots, return_inverse=True)
+    n = int(inv.max()) + 1
+    area = np.zeros(n, dtype=np.int64)
+    bx0 = np.full(n, w); bx1 = np.zeros(n, dtype=np.int64)
+    by0 = np.full(n, h); by1 = np.zeros(n, dtype=np.int64)
+    for (y, x0, x1), c in zip(runs, inv):
+        area[c] += x1 - x0
+        if x0 < bx0[c]: bx0[c] = x0
+        if x1 > bx1[c]: bx1[c] = x1
+        if y < by0[c]: by0[c] = y
+        if y + 1 > by1[c]: by1[c] = y + 1
+
+    # Tinta lain di sekitar komponen (kotak diperluas R piksel).
+    integ = np.zeros((h + 1, w + 1), dtype=np.int64)
+    integ[1:, 1:] = np.cumsum(np.cumsum(mask, 0), 1)
+    radius = max(8, round(24 * scale))
+    other_limit = max(8.0, 20 * scale * scale)
+    remove = np.zeros(n, dtype=bool)
+    thin_boxes: list[tuple[int, int, int, int]] = []
+    for c in range(n):
+        bw, bh = bx1[c] - bx0[c], by1[c] - by0[c]
+        near_edge = (bx0[c] < 0.10 * w or bx1[c] > 0.90 * w
+                     or by0[c] < 0.10 * h or by1[c] > 0.90 * h)
+        small = area[c] <= 70 * scale * scale and bw <= 22 * scale and bh <= 22 * scale
+        edge_blob = (near_edge and area[c] <= 220 * scale * scale
+                     and bw <= 26 * scale and bh <= 26 * scale)
+        thin_line = (near_edge and area[c] <= 3000 * scale * scale
+                     and ((bw >= 80 * scale and bh >= 40 * scale
+                           and area[c] <= 0.035 * bw * bh)
+                          # Segmen garis miring tepi yang terpecah
+                          # pemutihan latar: memanjang, isi jarang.
+                          or (bw >= 30 * scale and bh >= 18 * scale
+                              and area[c] <= 250 * scale * scale
+                              and area[c] <= 0.13 * bw * bh)))
+        if not (small or edge_blob or thin_line):
+            continue
+        ya, yb = max(0, by0[c] - radius), min(h, by1[c] + radius)
+        xa, xb = max(0, bx0[c] - radius), min(w, bx1[c] + radius)
+        around = (integ[yb, xb] - integ[ya, xb]
+                  - integ[yb, xa] + integ[ya, xa]) - area[c]
+        # Garis tipis tepi kotak pembatasnya besar, jadi wajar ada
+        # beberapa bintik lain di dalamnya; batasnya dilonggarkan.
+        limit = max(other_limit, 1.5 * area[c]) if thin_line else other_limit
+        if around <= limit:
+            remove[c] = True
+            if thin_line:
+                thin_boxes.append((int(bx0[c]), int(by0[c]),
+                                   int(bx1[c]), int(by1[c])))
+
+    if remove.any():
+        kill = np.zeros((h, w), dtype=bool)
+        for (y, x0, x1), c in zip(runs, inv):
+            if remove[c]:
+                kill[y, x0:x1] = True
+        # Lebarkan 5 piksel untuk menghapus halo abu-abu bintik/garis
+        # tepi, yang kalau tidak akan menghitam lagi saat dipertajam.
+        dil = kill.copy()
+        for dy in range(-5, 6):
+            for dx in range(-5, 6):
+                dil |= np.roll(np.roll(kill, dy, 0), dx, 1)
+        arr[dil] = 255
+        # Halo abu-abu garis tepi memanjang jauh dari inti gelapnya dan
+        # menghitam lagi saat dipertajam; putihkan abu-abu di sekitar
+        # garis tipis yang terdeteksi (tinta hitam asli <170 selamat).
+        pad = round(150 * scale)
+        for x0, y0, x1, y1 in thin_boxes:
+            ya, yb = max(0, y0 - pad), min(h, y1 + pad)
+            xa, xb = max(0, x0 - pad), min(w, x1 + pad)
+            region = arr[ya:yb, xa:xb]
+            region[gray[ya:yb, xa:xb] >= 170] = 255
+
+    # Jalur tepi terluar: putihkan bila nyaris kosong (kotoran tepi
+    # scanner), jangan sentuh bila isi dokumen memang sampai tepi.
+    frame = max(2, round(min(w, h) * 0.008))
+    strips = [(slice(0, frame), slice(None)), (slice(h - frame, h), slice(None)),
+              (slice(None), slice(0, frame)), (slice(None), slice(w - frame, w))]
+    for ys, xs in strips:
+        if mask[ys, xs].mean() < 0.02:
+            arr[ys, xs] = 255
+    return Image.fromarray(arr)
+
 def enhance_image(img: Image.Image, jenis: str = "Dokumen") -> Image.Image:
     """Perjelas hasil scan menurut jenis: Dokumen, Foto, atau Otomatis."""
     if jenis == "Otomatis":
@@ -949,7 +1099,8 @@ def enhance_image(img: Image.Image, jenis: str = "Dokumen") -> Image.Image:
         out = ImageEnhance.Contrast(out).enhance(1.04)
         out = ImageEnhance.Sharpness(out).enhance(1.35)
         return out.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=3))
-    out = img.convert("RGB").filter(ImageFilter.MedianFilter(size=3))
+    out = _flatten_background(
+        img.convert("RGB").filter(ImageFilter.MedianFilter(size=3)))
     # Putihkan latar dengan titik putih adaptif: latar scan sering abu-abu
     # (200-235), jadi ambangnya mengikuti kecerahan latar gambar ini
     # sendiri, bukan angka tetap. Dibatasi supaya cap/tanda samar dan
@@ -960,6 +1111,7 @@ def enhance_image(img: Image.Image, jenis: str = "Dokumen") -> Image.Image:
     lut = [255 if i >= white_point else int(i * 255 / white_point)
            for i in range(256)]
     out = out.point(lut * 3)
+    out = _clean_document_artifacts(out)
     out = ImageEnhance.Contrast(out).enhance(1.08)
     out = ImageEnhance.Sharpness(out).enhance(1.5)
     out = out.filter(ImageFilter.UnsharpMask(radius=2, percent=80, threshold=3))
