@@ -32,7 +32,7 @@ except Exception:  # pragma: no cover - Tkinter belum terpasang
     tk = None  # type: ignore
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageOps, ImageEnhance, ImageFilter
 
 APP_NAME = "Scanly"
 # Ukuran kertas F4/Folio yang umum dipakai di Indonesia: 215 x 330 mm.
@@ -524,6 +524,16 @@ def scan_page(device: str, mode: str = "Color", dpi: int = 300,
     return Image.open(io.BytesIO(stdout)).convert("RGB")
 
 
+def enhance_image(img: Image.Image) -> Image.Image:
+    """Perjelas hasil scan: putihkan latar, naikkan kontras, pertajam."""
+    out = ImageOps.autocontrast(img.convert("RGB"), cutoff=1)
+    out = ImageEnhance.Brightness(out).enhance(1.06)
+    out = ImageEnhance.Contrast(out).enhance(1.18)
+    out = ImageEnhance.Sharpness(out).enhance(1.8)
+    out = out.filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=2))
+    return out
+
+
 def ocr_image(img: Image.Image, lang: str = "ind+eng") -> str:
     """OCR dengan tesseract bila tersedia. Melempar RuntimeError bila tidak."""
     exe = shutil.which("tesseract")
@@ -662,6 +672,8 @@ class ScanlyApp:
         ttk.Combobox(row, textvariable=self.dpi_var,
                      values=[str(d) for d in DPIS],
                      state="readonly", width=7).pack(side="left", padx=4)
+        self.enhance_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(left, text="Perjelas hasil otomatis", variable=self.enhance_var).pack(anchor="w", pady=(8,0))
 
         ttk.Separator(left).pack(fill="x", pady=12)
         ttk.Label(left, text="Scan biasa (A4)", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
@@ -721,6 +733,7 @@ class ScanlyApp:
                    command=self.crop_auto).pack(side="left", padx=2)
         ttk.Button(tools, text="Crop Manual...",
                    command=self.crop_manual).pack(side="left", padx=2)
+        ttk.Button(tools, text="Perjelas", command=self.enhance_current).pack(side="left", padx=2)
         ttk.Button(tools, text="OCR jadi Teks",
                    command=self.do_ocr).pack(side="left", padx=2)
         ttk.Button(tools, text="Simpan JPG/PNG/PDF F4...",
@@ -940,7 +953,15 @@ class ScanlyApp:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def enhance_current(self) -> None:
+        if self.current is None:
+            messagebox.showinfo(APP_NAME, "Belum ada hasil scan untuk diperjelas.")
+            return
+        self.set_current(enhance_image(self.current), "Hasil diperjelas: latar diputihkan, kontras dan ketajaman dinaikkan.")
+
     def _scan_done(self, kind: str, img: Image.Image, dpi: int) -> None:
+        if getattr(self, "enhance_var", None) is not None and self.enhance_var.get() and kind != "preview":
+            img = enhance_image(img)
         self._busy = False
         self.set_progress(100)
         if kind == "top":
