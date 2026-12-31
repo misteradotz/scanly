@@ -634,7 +634,7 @@ class ScanlyApp:
 
         self._build_ui()
         self.set_status("Siap. Klik 'Deteksi Scanner', atau buka gambar / "
-                        "coba Mode Demo tanpa scanner.")
+                        "buka gambar hasil scan lama.")
         # Deteksi awal di latar belakang; tidak masalah bila scanner tidak ada.
         self.root.after(300, self.detect_scanners)
         # Cek update otomatis seperti Wordly: diam-diam di latar belakang,
@@ -740,8 +740,6 @@ class ScanlyApp:
                    command=lambda: self.open_image("top")).pack(fill="x", pady=2)
         ttk.Button(left, text="Buka Potongan Bawah F4...",
                    command=lambda: self.open_image("bottom")).pack(fill="x", pady=2)
-        ttk.Button(left, text="Mode Demo F4 (contoh)",
-                   command=self.demo_f4).pack(fill="x", pady=2)
 
         # Panel kanan: pratinjau + alat edit + simpan.
         tools = ttk.Frame(right)
@@ -906,7 +904,7 @@ class ScanlyApp:
             self.canvas.create_text(
                 w // 2, h // 2, justify="center", fill="#666666",
                 font=("TkDefaultFont", 13),
-                text="Belum ada hasil scan.\n\nScan A4, Smart Scan F4, buka gambar,\natau coba Mode Demo F4.")
+                text="Belum ada hasil scan.\n\nScan A4, Smart Scan F4, atau buka gambar.")
             return
         try:
             from PIL import ImageTk
@@ -953,7 +951,7 @@ class ScanlyApp:
                 "Scanner belum terdeteksi. Periksa: scanner menyala, kabel USB "
                 "terpasang, dan di Pengaturan Chromebook > Linux > USB, "
                 "perangkat scanner sudah diizinkan ke Linux. Sementara itu, "
-                "Buka Gambar dan Mode Demo tetap bisa dipakai.")
+                "Buka Gambar tetap bisa dipakai.")
 
     def do_scan(self, kind: str) -> None:
         if self._busy:
