@@ -208,19 +208,95 @@ class StitchResult:
     score: float           # skor kecocokan (semakin kecil semakin cocok)
 
 
-def _to_gray_array(img: Image.Image, target_width: int = 220) -> tuple[np.ndarray, float]:
-    """Ubah gambar jadi array grayscale kecil untuk pencocokan cepat.
+def _ink_weights(gray: np.ndarray) -> np.ndarray:
+    """Ubah grayscale jadi bobot tinta 0..1 (gelap = mendekati 1).
 
-    Mengembalikan (array float32 0..255, skala) dengan skala = lebar_kecil/lebar_asli.
+    Latar putih/abu muda mendekati 0, tulisan hitam mendekati 1. Bobot
+    dikuadratkan supaya bintik latar yang samar tidak ikut menentukan
+    pencocokan, sedangkan tulisan/tabel yang tegas menang.
     """
-    gray = img.convert("L")
+    w = np.clip((228.0 - gray.astype(np.float32)) / 170.0, 0.0, 1.0)
+    return w * w
+
+
+def _scaled_ink(img: Image.Image, target_width: int,
+                box: tuple[int, int, int, int] | None = None
+                ) -> tuple[np.ndarray, float, float]:
+    """Ambil bobot tinta gambar (atau potongannya) pada lebar target.
+
+    Mengembalikan (array, skala_x, skala_y) dengan skala = ukuran hasil
+    dibagi ukuran potongan asli, untuk memetakan koordinat kembali.
+    """
+    part = img.crop(box) if box is not None else img
+    gray = part.convert("L")
     if gray.width > target_width:
-        scale = target_width / gray.width
-        gray = gray.resize((target_width, max(1, round(gray.height * scale))),
-                           Image.LANCZOS)
-    else:
-        scale = 1.0
-    return np.asarray(gray, dtype=np.float32), scale
+        new_h = max(1, round(gray.height * target_width / gray.width))
+        gray = gray.resize((target_width, new_h), Image.LANCZOS)
+    arr = _ink_weights(np.asarray(gray))
+    return arr, gray.width / part.width, gray.height / part.height
+
+
+def _integral(arr: np.ndarray) -> np.ndarray:
+    """Integral image dengan baris/kolom nol di awal untuk jumlah kotak."""
+    out = np.zeros((arr.shape[0] + 1, arr.shape[1] + 1), dtype=np.float64)
+    out[1:, 1:] = np.cumsum(np.cumsum(arr, axis=0), axis=1)
+    return out
+
+
+def _rect_sums(integ: np.ndarray, r0: np.ndarray, r1: np.ndarray,
+               c0: np.ndarray, c1: np.ndarray) -> np.ndarray:
+    """Jumlah kotak untuk semua kombinasi baris (r0,r1) x kolom (c0,c1)."""
+    return (integ[np.ix_(r1, c1)] - integ[np.ix_(r0, c1)]
+            - integ[np.ix_(r1, c0)] + integ[np.ix_(r0, c0)])
+
+
+def _best_translation(a: np.ndarray, b: np.ndarray,
+                      dys: np.ndarray, dxs: np.ndarray
+                      ) -> tuple[int, int, float]:
+    """Cari posisi asal b terhadap a (dy, dx) yang paling cocok.
+
+    Semua kandidat dinilai sekaligus: korelasi silang bobot tinta lewat FFT
+    (cepat, tidak mengulang per kandidat seperti cara lama yang bisa hang),
+    dinormalkan menjadi kemiripan kosinus memakai integral image. Skor
+    akhir 0..1, semakin besar semakin cocok. Kandidat dengan tinta terlalu
+    sedikit dihukum supaya potongan nyaris kosong tidak menang palsu.
+    """
+    ha, wa = a.shape
+    hb, wb = b.shape
+    pad_h, pad_w = ha + hb, wa + wb
+    corr = np.fft.irfft2(
+        np.fft.rfft2(a, s=(pad_h, pad_w))
+        * np.conj(np.fft.rfft2(b, s=(pad_h, pad_w))),
+        s=(pad_h, pad_w))
+    matched = corr[np.ix_(dys % pad_h, dxs % pad_w)]
+
+    int_a, int_b = _integral(a), _integral(b)
+    int_a2, int_b2 = _integral(a * a), _integral(b * b)
+    # Daerah tumpang tindih pada a dan pada b untuk tiap kandidat.
+    a_r0 = np.clip(dys, 0, ha); a_r1 = np.clip(dys + hb, 0, ha)
+    a_c0 = np.clip(dxs, 0, wa); a_c1 = np.clip(dxs + wb, 0, wa)
+    b_r0 = np.clip(-dys, 0, hb); b_r1 = np.clip(ha - dys, 0, hb)
+    b_c0 = np.clip(-dxs, 0, wb); b_c1 = np.clip(wa - dxs, 0, wb)
+    sum_a = _rect_sums(int_a, a_r0, a_r1, a_c0, a_c1)
+    sum_b = _rect_sums(int_b, b_r0, b_r1, b_c0, b_c1)
+    sum_a2 = _rect_sums(int_a2, a_r0, a_r1, a_c0, a_c1)
+    sum_b2 = _rect_sums(int_b2, b_r0, b_r1, b_c0, b_c1)
+
+    denom = np.sqrt(np.maximum(sum_a2 * sum_b2, 0.0))
+    cosine = np.where(denom > 1e-9, matched / np.maximum(denom, 1e-9), 0.0)
+    # Hukuman tinta sedikit: cocok sempurna pada secuil tinta tidak boleh
+    # mengalahkan cocok bagus pada tumpang tindih yang berisi banyak tulisan.
+    ink_factor = 1.0 - np.exp(-np.minimum(sum_a, sum_b)
+                              / max(12.0, wa * 0.08))
+    # Hukuman sangat ringan untuk geseran mendatar ekstrem (daerah cocok
+    # makin sempit), tanpa menghalangi geseran besar yang memang asli.
+    width_frac = np.maximum(a_c1 - a_c0, 0) / max(wa, 1)
+    score = cosine * ink_factor * (width_frac ** 0.25)[None, :]
+    score = np.where((a_r1 - a_r0)[:, None] > 2, score, -1.0)
+
+    idx = int(np.argmax(score))
+    iy, ix = np.unravel_index(idx, score.shape)
+    return int(dys[iy]), int(dxs[ix]), float(score[iy, ix])
 
 
 def detect_overlap(top: Image.Image, bottom: Image.Image,
@@ -230,108 +306,82 @@ def detect_overlap(top: Image.Image, bottom: Image.Image,
 
     Potongan bawah diasumsikan diletakkan di bawah potongan atas, sehingga
     bagian atas dari potongan bawah menimpa bagian bawah potongan atas.
-    Mengembalikan (overlap_px, x_shift_px, skor) dalam piksel gambar asli.
+    Mengembalikan (overlap_px, x_shift_px, skor) dalam piksel gambar asli;
+    skor 0 = cocok sempurna, makin besar makin buruk.
+
+    Cara kerja kasar-ke-halus: tahap kasar mencari di seluruh rentang
+    overlap dan geseran mendatar sampai seperempat lebar gambar (dokumen
+    landscape yang diletakkan ulang bisa bergeser belasan persen), lalu
+    tahap berikutnya hanya mencari di jendela kecil di sekitar hasil kasar
+    pada resolusi lebih tinggi dan pada potongan strip sambungan saja.
+    Semua tahap memakai korelasi FFT, jadi tetap ringan di Chromebook
+    dan tidak hang seperti pencarian per kandidat pada resolusi penuh.
     """
-    a, scale = _to_gray_array(top)
-    b, _ = _to_gray_array(bottom)
-    # Samakan lebar kedua array kecil.
-    width = min(a.shape[1], b.shape[1])
-    a = a[:, :width]
-    b = b[:, :width]
-
-    ha, hb = a.shape[0], b.shape[0]
-    min_ov = max(4, int(min(ha, hb) * min_overlap_ratio))
+    width = top.width
+    ha, hb = top.height, bottom.height
+    min_ov = max(16, int(min(ha, hb) * min_overlap_ratio))
     max_ov = max(min_ov + 1, int(min(ha, hb) * max_overlap_ratio))
-    max_shift = max(2, int(width * 0.05))
+    max_shift = int(width * 0.25)
 
-    # Pakai turunan vertikal (tepi tulisan) supaya area putih kosong tidak
-    # membuat semua posisi terlihat sama cocoknya.
-    a_edge = np.abs(np.diff(a, axis=0, prepend=a[:1]))
-    b_edge = np.abs(np.diff(b, axis=0, prepend=b[:1]))
+    # Lebar kerja tiap tahap, menyesuaikan ukuran scan (150/300/600 DPI).
+    targets = []
+    for target in (min(480, max(320, width // 6)),
+                   min(1000, max(700, width // 3)),
+                   min(1800, max(1300, width * 3 // 5))):
+        target = min(target, width)
+        if not targets or target > targets[-1]:
+            targets.append(target)
 
-    best = (float("inf"), min_ov, 0)
-    for overlap in range(min_ov, max_ov + 1):
-        top_strip = a_edge[ha - overlap:]
-        top_gray = a[ha - overlap:]
-        bottom_strip = b_edge[:overlap]
-        bottom_gray = b[:overlap]
-        for shift in range(-max_shift, max_shift + 1):
-            if shift >= 0:
-                t_e, b_e = top_strip[:, shift:], bottom_strip[:, :width - shift]
-                t_g, b_g = top_gray[:, shift:], bottom_gray[:, :width - shift]
-            else:
-                t_e, b_e = top_strip[:, :width + shift], bottom_strip[:, -shift:]
-                t_g, b_g = top_gray[:, :width + shift], bottom_gray[:, -shift:]
-            if t_e.shape[1] < width * 0.6:
-                continue
-            # Skor dihitung hanya pada piksel bertinta (bukan putih kosong),
-            # supaya pola baris yang berulang tidak menipu pencocokan dan
-            # posisi yang benar-benar sama menang telak.
-            ink = (t_g < 210) | (b_g < 210)
-            if ink.sum() < 50:
-                continue
-            score = float(np.mean(np.abs(t_g - b_g)[ink])) \
-                + 0.25 * float(np.mean(np.abs(t_e - b_e)[ink]))
-            # Sedikit hukuman untuk overlap sangat kecil agar tidak memilih
-            # sambungan palsu di area kosong.
-            score += 2.0 * (1.0 - overlap / max_ov)
-            if score < best[0]:
-                best = (score, overlap, shift)
+    dy_est = float(ha - (min_ov + max_ov) // 2)  # asal potongan bawah
+    dx_est = 0.0
+    best_score = 0.0
+    # Jendela pencarian tahap penyempurnaan (piksel asli). Hasil kasar
+    # meleset paling beberapa piksel kasar, jadi jendela ini longgar.
+    windows = (None, 48, 16)
 
-    score, overlap_small, shift_small = best
-    overlap_px = int(round(overlap_small / scale))
-    x_shift_px = int(round(shift_small / scale))
+    for stage, target in enumerate(targets):
+        window = windows[min(stage, len(windows) - 1)]
+        if stage == 0:
+            a, sx, sy = _scaled_ink(top, target)
+            b, _, _ = _scaled_ink(bottom, target)
+            a_y0 = b_y0 = 0
+            dy_lo = int(np.floor((ha - max_ov) * sy))
+            dy_hi = int(np.ceil((ha - min_ov) * sy))
+            dx_lim = int(np.ceil(max_shift * sx))
+            dys = np.arange(dy_lo, dy_hi + 1)
+            dxs = np.arange(-dx_lim, dx_lim + 1)
+        else:
+            overlap_est = ha - dy_est
+            margin = window + 16
+            # Strip di sekitar sambungan saja, dibatasi tingginya supaya
+            # FFT tahap halus tetap kecil walau overlap-nya besar.
+            strip_h = int(min(overlap_est + 2 * margin, 1100))
+            strip_h = max(strip_h, min(ha, hb, 200))
+            a_y0 = int(np.clip(round(dy_est + overlap_est / 2 - strip_h / 2),
+                               0, max(0, ha - strip_h)))
+            b_y0 = int(np.clip(round(overlap_est / 2 - strip_h / 2),
+                               0, max(0, hb - strip_h)))
+            a, sx, sy = _scaled_ink(
+                top, target, (0, a_y0, top.width, min(ha, a_y0 + strip_h)))
+            b, _, _ = _scaled_ink(
+                bottom, target,
+                (0, b_y0, bottom.width, min(hb, b_y0 + strip_h)))
+            dy_crop = dy_est + b_y0 - a_y0
+            win_y = int(np.ceil(window * sy)) + 2
+            win_x = int(np.ceil(window * sx)) + 2
+            dys = np.arange(int(round(dy_crop * sy)) - win_y,
+                            int(round(dy_crop * sy)) + win_y + 1)
+            dxs = np.arange(int(round(dx_est * sx)) - win_x,
+                            int(round(dx_est * sx)) + win_x + 1)
+        dy_s, dx_s, best_score = _best_translation(a, b, dys, dxs)
+        dy_est = a_y0 - b_y0 + dy_s / sy
+        dx_est = dx_s / sx
 
-    # Tahap penyempurnaan: cari lagi di sekitar hasil kasar dengan tinggi
-    # piksel asli (lebar saja yang dikecilkan) agar overlap tepat sampai
-    # hitungan piksel, bukan meleset beberapa piksel karena pengecilan.
-    def gray_width_only(img: Image.Image, target: int = 500) -> np.ndarray:
-        gray = img.convert("L")
-        if gray.width > target:
-            gray = gray.resize((target, gray.height), Image.LANCZOS)
-        return np.asarray(gray, dtype=np.float32)
-
-    fa, fb = gray_width_only(top), gray_width_only(bottom)
-    fwidth = min(fa.shape[1], fb.shape[1])
-    fa, fb = fa[:, :fwidth], fb[:, :fwidth]
-    width_scale = fwidth / top.width
-    fa_edge = np.abs(np.diff(fa, axis=0, prepend=fa[:1]))
-    fb_edge = np.abs(np.diff(fb, axis=0, prepend=fb[:1]))
-    search_ov = max(4, int(1.5 / scale))
-    search_sh = max(3, int(1 / scale))
-    best_fine = (float("inf"), overlap_px, x_shift_px)
-    for cand_overlap in range(max(4, overlap_px - search_ov),
-                              overlap_px + search_ov + 1):
-        if cand_overlap >= min(top.height, bottom.height):
-            continue
-        t_g = fa[top.height - cand_overlap:]
-        t_e = fa_edge[top.height - cand_overlap:]
-        b_g = fb[:cand_overlap]
-        b_e = fb_edge[:cand_overlap]
-        for cand_shift in range(x_shift_px - search_sh,
-                                x_shift_px + search_sh + 1):
-            shift = int(round(cand_shift * width_scale))
-            if shift >= 0:
-                tg, bg = t_g[:, shift:], b_g[:, :fwidth - shift]
-                te, be = t_e[:, shift:], b_e[:, :fwidth - shift]
-            else:
-                tg, bg = t_g[:, :fwidth + shift], b_g[:, -shift:]
-                te, be = t_e[:, :fwidth + shift], b_e[:, -shift:]
-            if tg.shape[1] < fwidth * 0.6:
-                continue
-            ink = (tg < 210) | (bg < 210)
-            if ink.sum() < 100:
-                continue
-            cand_score = float(np.mean(np.abs(tg - bg)[ink])) \
-                + 0.25 * float(np.mean(np.abs(te - be)[ink]))
-            if cand_score < best_fine[0]:
-                best_fine = (cand_score, cand_overlap, cand_shift)
-    if best_fine[0] != float("inf"):
-        score, overlap_px, x_shift_px = best_fine
-
-    # Jaga agar overlap masuk akal terhadap ukuran asli.
-    overlap_px = max(1, min(overlap_px, min(top.height, bottom.height) - 1))
-    return overlap_px, x_shift_px, score
+    overlap_px = int(round(ha - dy_est))
+    overlap_px = max(1, min(overlap_px, min(ha, hb) - 1))
+    x_shift_px = int(round(dx_est))
+    x_shift_px = max(-max_shift, min(max_shift, x_shift_px))
+    return overlap_px, x_shift_px, max(0.0, 1.0 - best_score)
 
 
 def stitch_images(top: Image.Image, bottom: Image.Image,
@@ -340,8 +390,12 @@ def stitch_images(top: Image.Image, bottom: Image.Image,
     """Gabung potongan atas + bawah menjadi satu gambar.
 
     Bila overlap_px/x_shift_px tidak diberikan, keduanya dicari otomatis.
-    Area tumpang tindih dibaurkan (blend) dari atas ke bawah agar sambungan
-    tidak terlihat garis keras.
+    Sambungan diletakkan pada baris paling kosong di tengah daerah
+    tumpang tindih dan hanya dibaurkan pada pita sempit di sekitarnya.
+    Membaurkan seluruh overlap (cara lama) membuat tulisan berbayang/ganda
+    bila keselarasan meleset beberapa piksel atau kecerahan dua scan beda;
+    dengan pita sempit, hampir seluruh hasil berasal dari satu potongan
+    yang tajam dan bayangan hanya mungkin muncul di pita itu.
     """
     top = top.convert("RGB")
     bottom = bottom.convert("RGB")
@@ -366,17 +420,50 @@ def stitch_images(top: Image.Image, bottom: Image.Image,
     canvas.paste(top, (top_x, 0))
 
     if overlap_px > 0:
-        # Baur area overlap: makin ke bawah, makin dominan potongan bawah.
         top_overlap = np.asarray(
             canvas.crop((bottom_x, top.height - overlap_px,
                          bottom_x + bottom.width, top.height)),
             dtype=np.float32)
         bottom_overlap = np.asarray(
             bottom.crop((0, 0, bottom.width, overlap_px)), dtype=np.float32)
-        weights = np.linspace(0.0, 1.0, overlap_px, dtype=np.float32)[:, None, None]
+
+        # Samakan kecerahan latar potongan bawah dengan potongan atas
+        # (persentil terang daerah overlap), dibatasi +-6% supaya isi
+        # dokumen tidak berubah warna secara mencolok.
+        bg_top = np.percentile(top_overlap, 90)
+        bg_bottom = np.percentile(bottom_overlap, 90)
+        gain = 1.0
+        if bg_bottom > 32:
+            gain = float(np.clip(bg_top / bg_bottom, 0.94, 1.06))
+        if abs(gain - 1.0) > 0.005:
+            bottom = Image.fromarray(np.clip(
+                np.asarray(bottom, dtype=np.float32) * gain,
+                0, 255).astype(np.uint8))
+            bottom_overlap = np.clip(bottom_overlap * gain, 0, 255)
+
+        # Pilih baris sambungan paling kosong di separuh tengah overlap,
+        # supaya garis sambungan jatuh di celah antarbaris/antar tabel.
+        band = int(min(64, overlap_px, max(10, overlap_px * 0.08)))
+        darkness = ((255.0 - top_overlap[::1, ::4].mean(axis=2))
+                    + (255.0 - bottom_overlap[::1, ::4].mean(axis=2)))
+        row_ink = darkness.mean(axis=1)
+        # Rata-rata bergerak selebar pita baur: sambungan terbaik adalah
+        # pita dengan tinta paling sedikit, bukan satu baris kosong sesaat.
+        csum = np.concatenate(([0.0], np.cumsum(row_ink)))
+        lo = min(overlap_px // 4, overlap_px - band)
+        hi = max(lo + 1, overlap_px - overlap_px // 4 - band + 1)
+        hi = min(hi, overlap_px - band + 1)
+        starts = np.arange(lo, hi)
+        band_ink = csum[starts + band] - csum[starts]
+        seam = int(starts[int(np.argmin(band_ink))]) + band // 2
+
+        rows = np.arange(overlap_px, dtype=np.float32)
+        weights = np.clip((rows - (seam - band / 2)) / band,
+                          0.0, 1.0)[:, None, None]
         blended = (top_overlap * (1.0 - weights) + bottom_overlap * weights)
-        canvas.paste(Image.fromarray(blended.astype(np.uint8)),
-                     (bottom_x, top.height - overlap_px))
+        canvas.paste(Image.fromarray(
+            np.clip(blended, 0, 255).astype(np.uint8)),
+            (bottom_x, top.height - overlap_px))
         canvas.paste(bottom.crop((0, overlap_px, bottom.width, bottom.height)),
                      (bottom_x, top.height))
     else:
