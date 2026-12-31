@@ -108,9 +108,11 @@ def fetch_latest_version(url: str = UPDATE_VERSION_URL,
     """Ambil nomor versi terbaru dari GitHub. Melempar Exception bila gagal
     (offline, timeout, dsb.) agar pemanggil bisa diam saja."""
     import time as _time
-    sep = "&" if "?" in url else "?"
+    if url.startswith("http"):
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}t={int(_time.time())}"
     request = urllib.request.Request(
-        f"{url}{sep}t={int(_time.time())}",
+        url,
         headers={"User-Agent": f"Scanly/{APP_VERSION}", "Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         text = response.read(256).decode("utf-8", "replace").strip()
@@ -417,6 +419,17 @@ def save_image(img: Image.Image, path: str | Path, dpi: int = 300,
     return path
 
 
+def save_multipage_pdf(images, path, dpi: int = 300):
+    """Simpan banyak gambar jadi satu PDF, tiap halaman ukuran F4."""
+    path = Path(path)
+    if not images:
+        raise ValueError("Belum ada halaman di antrean.")
+    pages = [fit_to_f4(img, dpi) for img in images]
+    pages[0].save(path, "PDF", resolution=float(dpi),
+                  save_all=True, append_images=pages[1:])
+    return path
+
+
 def auto_crop_white(img: Image.Image, threshold: int = 245,
                     margin: int = 12) -> Image.Image:
     """Potong margin putih kosong di sekeliling isi dokumen."""
@@ -629,6 +642,7 @@ class ScanlyApp:
         self.auto_overlap: int | None = None
         self.auto_shift: int = 0
         self._photo = None  # referensi PhotoImage agar tidak di-GC
+        self.pages: list[Image.Image] = []  # antrean Banyak Halaman
         self._busy = False
         self._updating = False
 
@@ -731,6 +745,25 @@ class ScanlyApp:
         self.seam_label.pack(anchor="w")
         ttk.Button(left, text="Terapkan Geser Sambungan",
                    command=self.merge_f4).pack(fill="x", pady=2)
+
+        ttk.Separator(left).pack(fill="x", pady=12)
+        ttk.Label(left, text="Banyak Halaman",
+                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        ttk.Label(left, text="Scan A4 / hasil gabung F4, lalu Tambah Halaman.\nUlangi untuk lembar berikutnya.",
+                  foreground="#555555").pack(anchor="w", pady=(2, 6))
+        ttk.Button(left, text="Tambah Halaman",
+                   command=self.add_page).pack(fill="x", pady=2)
+        self.pages_box = tk.Listbox(left, height=6, exportselection=False)
+        self.pages_box.pack(fill="x", pady=(4, 2))
+        self.pages_box.bind("<<ListboxSelect>>", self._page_selected)
+        pg_row = ttk.Frame(left); pg_row.pack(fill="x")
+        ttk.Button(pg_row, text="Naik", command=lambda: self.move_page(-1)).pack(side="left", expand=True, fill="x", padx=(0,2))
+        ttk.Button(pg_row, text="Turun", command=lambda: self.move_page(1)).pack(side="left", expand=True, fill="x", padx=2)
+        ttk.Button(pg_row, text="Hapus", command=self.delete_page).pack(side="left", expand=True, fill="x", padx=(2,0))
+        ttk.Button(left, text="Simpan PDF Banyak Halaman...",
+                   command=self.save_pages_pdf).pack(fill="x", pady=(6, 2))
+        ttk.Button(left, text="Kosongkan Antrean",
+                   command=self.clear_pages).pack(fill="x", pady=2)
 
         # Panel kanan: pratinjau + alat edit + simpan.
         tools = ttk.Frame(right)
@@ -1126,6 +1159,88 @@ class ScanlyApp:
 
         ttk.Button(dialog, text="Terapkan Crop", command=apply).grid(
             row=4, column=0, columnspan=3, pady=10)
+
+    # -- Banyak Halaman -----------------------------------------------------
+    def _refresh_pages(self, select: int | None = None) -> None:
+        self.pages_box.delete(0, "end")
+        for i, img in enumerate(self.pages, 1):
+            self.pages_box.insert("end", f"Halaman {i} ({img.width}x{img.height})")
+        if select is not None and self.pages:
+            idx = max(0, min(select, len(self.pages) - 1))
+            self.pages_box.selection_set(idx)
+            self.pages_box.see(idx)
+
+    def _selected_page(self) -> int | None:
+        sel = self.pages_box.curselection()
+        return sel[0] if sel else None
+
+    def _page_selected(self, _event=None) -> None:
+        idx = self._selected_page()
+        if idx is not None:
+            self.set_current(self.pages[idx].copy(),
+                             f"Halaman {idx + 1} dari {len(self.pages)}.")
+
+    def add_page(self) -> None:
+        if not self._need_current():
+            return
+        self.pages.append(self.current.copy())
+        self._refresh_pages(select=len(self.pages) - 1)
+        self.set_status(f"Halaman {len(self.pages)} masuk antrean. "
+                        "Scan lembar berikutnya, atau Simpan PDF Banyak Halaman.")
+        self.notify_done("Scanly", self.status_var.get())
+
+    def delete_page(self) -> None:
+        idx = self._selected_page()
+        if idx is None:
+            messagebox.showinfo(APP_NAME, "Pilih halaman yang mau dihapus dulu.")
+            return
+        del self.pages[idx]
+        self._refresh_pages(select=idx)
+        self.set_status(f"Halaman dihapus. Antrean sekarang {len(self.pages)} halaman.")
+
+    def move_page(self, delta: int) -> None:
+        idx = self._selected_page()
+        if idx is None:
+            messagebox.showinfo(APP_NAME, "Pilih halaman yang mau dipindah dulu.")
+            return
+        new = idx + delta
+        if not 0 <= new < len(self.pages):
+            return
+        self.pages[idx], self.pages[new] = self.pages[new], self.pages[idx]
+        self._refresh_pages(select=new)
+        self.set_status(f"Halaman sekarang di urutan {new + 1} dari {len(self.pages)}.")
+
+    def clear_pages(self) -> None:
+        if not self.pages:
+            return
+        if not messagebox.askyesno(APP_NAME, f"Kosongkan antrean {len(self.pages)} halaman?"):
+            return
+        self.pages.clear()
+        self._refresh_pages()
+        self.set_status("Antrean halaman dikosongkan.")
+
+    def save_pages_pdf(self) -> None:
+        if not self.pages:
+            messagebox.showinfo(APP_NAME, "Antrean masih kosong. Scan lalu klik Tambah Halaman dulu.")
+            return
+        path = filedialog.asksaveasfilename(
+            title="Simpan PDF Banyak Halaman (ukuran F4)",
+            defaultextension=".pdf",
+            filetypes=[("PDF F4", "*.pdf")])
+        if not path:
+            return
+        self.set_progress(50)
+        self.set_status(f"Menyimpan {len(self.pages)} halaman ke PDF...")
+        self.root.update_idletasks()
+        try:
+            saved = save_multipage_pdf(self.pages, path, dpi=int(self.dpi_var.get()))
+        except Exception as exc:
+            self.set_progress(0)
+            messagebox.showerror(APP_NAME, f"Gagal menyimpan: {exc}")
+            return
+        self.set_progress(100)
+        self.notify_done("Scanly selesai",
+                         f"{len(self.pages)} halaman tersimpan sebagai PDF F4: {saved}")
 
     def save_current(self) -> None:
         if not self._need_current():
