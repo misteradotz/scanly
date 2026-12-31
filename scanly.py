@@ -506,14 +506,76 @@ def save_image(img: Image.Image, path: str | Path, dpi: int = 300,
     return path
 
 
+@dataclass
+class QueuedPage:
+    """Satu halaman antrean: file JPEG temp + metadata/thumbnail kecil."""
+    path: Path
+    width: int
+    height: int
+    thumb: Image.Image
+
+
+def _jpeg_bytes(item) -> tuple[bytes, int, int]:
+    """Ambil bytes JPEG + ukuran satu halaman (dari temp atau gambar)."""
+    if isinstance(item, QueuedPage):
+        return item.path.read_bytes(), item.width, item.height
+    if isinstance(item, (str, Path)):
+        data = Path(item).read_bytes()
+        with Image.open(io.BytesIO(data)) as im:
+            return data, im.width, im.height
+    buf = io.BytesIO()
+    item.convert("RGB").save(buf, "JPEG", quality=92)
+    return buf.getvalue(), item.width, item.height
+
+
 def save_multipage_pdf(images, path, dpi: int = 300):
-    """Simpan banyak gambar jadi satu PDF, tiap halaman ukuran F4."""
+    """Simpan banyak halaman jadi satu PDF F4, dibaca satu per satu.
+
+    JPEG halaman temp ditanam langsung ke PDF (tanpa decode semua halaman
+    ke memori), dipasang proporsional di tengah halaman F4 tanpa stretch.
+    """
     path = Path(path)
-    if not images:
+    items = list(images)
+    if not items:
         raise ValueError("Belum ada halaman di antrean.")
-    pages = [fit_to_f4(img, dpi) for img in images]
-    pages[0].save(path, "PDF", resolution=float(dpi),
-                  save_all=True, append_images=pages[1:])
+    page_w = F4_MM[0] / 25.4 * 72
+    page_h = F4_MM[1] / 25.4 * 72
+    offsets: list[int] = []
+    with open(path, "wb") as fh:
+        def write_obj(num: int, body: bytes) -> None:
+            while len(offsets) < num:
+                offsets.append(0)
+            offsets[num - 1] = fh.tell()
+            fh.write(f"{num} 0 obj\n".encode()); fh.write(body); fh.write(b"\nendobj\n")
+        fh.write(b"%PDF-1.4\n")
+        # Objek: 1 katalog, 2 pages, lalu per halaman: page, content, image.
+        kids = " ".join(f"{3 + i * 3} 0 R" for i in range(len(items)))
+        write_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        write_obj(2, f"<< /Type /Pages /Kids [{kids}] /Count {len(items)} >>".encode())
+        for i, item in enumerate(items):
+            data, iw, ih = _jpeg_bytes(item)  # satu halaman saja di memori
+            scale = min(page_w / iw, page_h / ih)
+            w, h = iw * scale, ih * scale
+            x, y = (page_w - w) / 2, (page_h - h) / 2
+            page_obj, content_obj, image_obj = 3 + i * 3, 4 + i * 3, 5 + i * 3
+            write_obj(page_obj, (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w:.2f} {page_h:.2f}] "
+                f"/Resources << /XObject << /Im{i} {image_obj} 0 R >> >> "
+                f"/Contents {content_obj} 0 R >>").encode())
+            content = f"q {w:.2f} 0 0 {h:.2f} {x:.2f} {y:.2f} cm /Im{i} Do Q".encode()
+            write_obj(content_obj, b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream")
+            write_obj(image_obj, (
+                f"<< /Type /XObject /Subtype /Image /Width {iw} /Height {ih} "
+                f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode "
+                f"/Length {len(data)} >>\nstream\n").encode() + data + b"\nendstream")
+            del data
+        xref = fh.tell()
+        total = 2 + len(items) * 3
+        fh.write(f"xref\n0 {total + 1}\n".encode())
+        fh.write(b"0000000000 65535 f \n")
+        for off in offsets:
+            fh.write(f"{off:010d} 00000 n \n".encode())
+        fh.write(f"trailer\n<< /Size {total + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
     return path
 
 
@@ -729,7 +791,10 @@ class ScanlyApp:
         self.auto_overlap: int | None = None
         self.auto_shift: int = 0
         self._photo = None  # referensi PhotoImage agar tidak di-GC
-        self.pages: list[Image.Image] = []  # antrean Banyak Halaman
+        self.pages: list[QueuedPage] = []  # antrean: JPEG temp, bukan memori
+        self._pages_tmp = Path(tempfile.mkdtemp(prefix="scanly-pages-"))
+        self._page_counter = 0
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._busy = False
         self._updating = False
 
@@ -1250,8 +1315,8 @@ class ScanlyApp:
     # -- Banyak Halaman -----------------------------------------------------
     def _refresh_pages(self, select: int | None = None) -> None:
         self.pages_box.delete(0, "end")
-        for i, img in enumerate(self.pages, 1):
-            self.pages_box.insert("end", f"Halaman {i} ({img.width}x{img.height})")
+        for i, page in enumerate(self.pages, 1):
+            self.pages_box.insert("end", f"Halaman {i} ({page.width}x{page.height})")
         if select is not None and self.pages:
             idx = max(0, min(select, len(self.pages) - 1))
             self.pages_box.selection_set(idx)
@@ -1264,13 +1329,20 @@ class ScanlyApp:
     def _page_selected(self, _event=None) -> None:
         idx = self._selected_page()
         if idx is not None:
-            self.set_current(self.pages[idx].copy(),
-                             f"Halaman {idx + 1} dari {len(self.pages)}.")
+            with Image.open(self.pages[idx].path) as im:
+                img = im.convert("RGB")
+            self.set_current(img, f"Halaman {idx + 1} dari {len(self.pages)}.")
 
     def add_page(self) -> None:
         if not self._need_current():
             return
-        self.pages.append(self.current.copy())
+        self._page_counter += 1
+        tmp = self._pages_tmp / f"halaman-{self._page_counter:04d}.jpg"
+        self.current.convert("RGB").save(tmp, "JPEG", quality=92)
+        thumb = self.current.convert("RGB")
+        thumb.thumbnail((120, 160))
+        self.pages.append(QueuedPage(tmp, self.current.width,
+                                     self.current.height, thumb))
         self._refresh_pages(select=len(self.pages) - 1)
         self.set_status(f"Halaman {len(self.pages)} masuk antrean. "
                         "Scan lembar berikutnya, atau Simpan PDF Banyak Halaman.")
@@ -1281,6 +1353,7 @@ class ScanlyApp:
         if idx is None:
             messagebox.showinfo(APP_NAME, "Pilih halaman yang mau dihapus dulu.")
             return
+        self.pages[idx].path.unlink(missing_ok=True)
         del self.pages[idx]
         self._refresh_pages(select=idx)
         self.set_status(f"Halaman dihapus. Antrean sekarang {len(self.pages)} halaman.")
@@ -1302,6 +1375,8 @@ class ScanlyApp:
             return
         if not messagebox.askyesno(APP_NAME, f"Kosongkan antrean {len(self.pages)} halaman?"):
             return
+        for page in self.pages:
+            page.path.unlink(missing_ok=True)
         self.pages.clear()
         self._refresh_pages()
         self.set_status("Antrean halaman dikosongkan.")
@@ -1328,6 +1403,12 @@ class ScanlyApp:
         self.set_progress(100)
         self.notify_done("Scanly selesai",
                          f"{len(self.pages)} halaman tersimpan sebagai PDF F4: {saved}")
+
+    def _on_close(self) -> None:
+        for page in self.pages:
+            page.path.unlink(missing_ok=True)
+        shutil.rmtree(self._pages_tmp, ignore_errors=True)
+        self.root.destroy()
 
     def save_current(self) -> None:
         if not self._need_current():
