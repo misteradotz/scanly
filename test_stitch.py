@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from scanly import (fit_to_f4, make_demo_document, save_image,
-                       split_for_demo, stitch_images)
+from scanly import (enhance_image, fit_to_f4, make_demo_document,
+                       save_image, split_for_demo, stitch_images)
 
 
 def test_exact_overlap() -> None:
@@ -133,6 +133,94 @@ def test_landscape_large_shift() -> None:
             assert diff < 2.0
 
 
+def make_periodic_table(width: int = 2480, height: int = 1754,
+                        background: int = 255) -> Image.Image:
+    """Tabel landscape berkolom sama lebar (pola berulang) seperti formulir
+    asli pengguna: kandidat geser satu kolom terlihat mirip secara kasar."""
+    img = Image.new("RGB", (width, height), (background,) * 3)
+    draw = ImageDraw.Draw(img)
+    rng = np.random.default_rng(3)
+    draw.text((70, 50), "DATA KELUARGA YANG MENJADI TANGGUNGAN PEGAWAI",
+              fill=(0, 0, 0))
+    cols = list(range(70, width - 60, 240))
+    y = 130
+    while y < height - 100:
+        row_h = 72
+        for x in cols:
+            draw.line([x, y, x, y + row_h], fill=(60, 60, 60), width=3)
+        draw.line([cols[0], y, cols[-1], y], fill=(60, 60, 60), width=3)
+        for c in range(len(cols) - 1):
+            x = cols[c] + 16
+            while x < cols[c + 1] - 60:
+                word_w = int(rng.integers(30, 90))
+                draw.rectangle(
+                    [x, y + 28, min(x + word_w, cols[c + 1] - 14), y + 44],
+                    fill=(35, 35, 35))
+                x += word_w + 18
+        y += row_h
+    return img
+
+
+def test_periodic_table_rotation() -> None:
+    """Kolom berulang + geser besar + miring 0,5-1,5 derajat antar potongan.
+
+    Ini kasus hasil asli versi 1.0.16: sambungan tengah dobel dan header
+    kepotong. Tanpa koreksi rotasi sambungan hanya pas di tengah; tanpa
+    penilaian banyak kandidat, alias geser satu kolom bisa menang.
+    """
+    doc = make_periodic_table()
+    cases = [
+        # (overlap, geser isi bawah, miring bawah derajat, kecerahan)
+        (420, 240, 1.0, 1.0),
+        (300, -240, -1.2, 0.94),
+        (560, 480, 0.6, 1.0),
+        (260, -360, 1.5, 1.0),
+    ]
+    for overlap, shift, angle, brightness in cases:
+        top, bottom = split_for_demo(doc, overlap=overlap)
+        moved = Image.new("RGB", bottom.size, "white")
+        moved.paste(bottom, (shift, 0))
+        moved = moved.rotate(angle, resample=Image.BILINEAR,
+                             fillcolor="white")
+        if brightness != 1.0:
+            moved = moved.point(lambda v: int(v * brightness))
+        start = time.time()
+        result = stitch_images(top, moved)
+        elapsed = time.time() - start
+        print(f"[tabel miring] overlap {overlap} geser {shift} "
+              f"miring {angle} -> overlap {result.overlap_px}, "
+              f"shift {result.x_shift_px}, koreksi "
+              f"{result.rotation_deg:.3f} derajat, {elapsed:.2f} detik")
+        assert elapsed < 15
+        assert abs(result.overlap_px - overlap) <= 4
+        assert abs(result.x_shift_px - (-shift)) <= 6
+        assert abs(result.rotation_deg - (-angle)) <= 0.2
+        assert abs(result.image.height - doc.height) <= 4
+        top_x = max(0, -result.x_shift_px)
+        got = np.asarray(result.image, dtype=np.int16)
+        want = np.asarray(doc, dtype=np.int16)
+        # Header potongan atas harus utuh, tidak kepotong kanvas.
+        header_diff = np.abs(
+            got[30:110, top_x + 60:top_x + 900]
+            - want[30:110, 60:900]).mean()
+        assert header_diff < 1.0, f"header berubah: {header_diff}"
+        if brightness == 1.0:
+            h = min(got.shape[0], want.shape[0])
+            diff = np.abs(got[150:h - 80, top_x + 300:top_x + 2100]
+                          - want[150:h - 80, 300:2100]).mean()
+            print(f"[tabel miring] selisih piksel rata-rata {diff:.2f}")
+            assert diff < 5.0
+
+
+def test_document_background_clean() -> None:
+    """Latar abu-abu scan harus jadi putih bersih di mode Dokumen."""
+    gray_doc = make_periodic_table(background=218)
+    enhanced = enhance_image(gray_doc, "Dokumen")
+    p90 = float(np.percentile(np.asarray(enhanced), 90))
+    print(f"[latar dokumen] persentil 90 sesudah perjelas: {p90:.0f}")
+    assert p90 >= 252
+
+
 def test_manual_overlap() -> None:
     doc = make_demo_document(width=800, height=1200)
     top, bottom = split_for_demo(doc, overlap=200)
@@ -159,6 +247,8 @@ if __name__ == "__main__":
     test_exact_overlap()
     test_shifted_bottom()
     test_landscape_large_shift()
+    test_periodic_table_rotation()
+    test_document_background_clean()
     test_manual_overlap()
     test_save_f4()
     print("SEMUA UJI GABUNG LULUS")
