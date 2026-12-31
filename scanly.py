@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Scanly - aplikasi scan ringan untuk Chromebook (Linux/Crostini)
-dengan scanner flatbed A4 (mis. Epson L3210) dan Smart Scan F4 dua tahap.
+dengan scanner flatbed A4 dan Smart Scan F4 dua tahap.
 
 Dokumen F4 (215 x 330 mm) lebih panjang dari kaca scanner A4, jadi dokumen
 discan dua kali (bagian atas lalu bagian bawah, dengan area tumpang tindih),
@@ -643,7 +643,7 @@ class ScanlyApp:
         right.pack(side="right", fill="both", expand=True)
 
         ttk.Label(left, text=APP_NAME, font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
-        ttk.Label(left, text="Scan A4 & Smart Scan F4\nuntuk Epson L3210",
+        ttk.Label(left, text="Scan A4 & Smart Scan F4\nuntuk semua scanner flatbed",
                   foreground="#555555").pack(anchor="w")
         ver_row = ttk.Frame(left)
         ver_row.pack(fill="x", pady=(2, 10))
@@ -931,7 +931,7 @@ class ScanlyApp:
             self.set_status(
                 "Scanner belum terdeteksi. Periksa: scanner menyala, kabel USB "
                 "terpasang, dan di Pengaturan Chromebook > Linux > USB, "
-                "perangkat Epson sudah diizinkan ke Linux. Sementara itu, "
+                "perangkat scanner sudah diizinkan ke Linux. Sementara itu, "
                 "Buka Gambar dan Mode Demo tetap bisa dipakai.")
 
     def do_scan(self, kind: str) -> None:

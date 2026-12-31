@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Scanly
-Comment=Scan A4 dan Smart Scan F4 dua tahap untuk scanner Epson
+Comment=Scan A4 dan Smart Scan F4 dua tahap untuk scanner flatbed
 Exec=scanly
 Icon=scanly
 Terminal=false

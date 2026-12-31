@@ -51,13 +51,13 @@ echo "Scanly $(cat VERSION 2>/dev/null || echo '') terpasang. Update berikutnya"
 echo "otomatis: saat Scanly dibuka dan online, versi baru dari GitHub"
 echo "ditawarkan untuk dipasang; hasil scan kamu tidak dihapus."
 echo
-# Izin scanner: grup scanner/lp + aturan udev Epson L3210.
+# Izin scanner: grup scanner/lp + aturan udev scanner umum.
 sudo groupadd -f scanner || true
 sudo usermod -aG scanner,lp "$USER" || true
 echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="04b8", ATTR{idProduct}=="1188", MODE="0666", GROUP="scanner"' | sudo tee /etc/udev/rules.d/60-scanly-epson.rules >/dev/null || true
 sudo udevadm control --reload-rules 2>/dev/null || true
 sudo udevadm trigger 2>/dev/null || true
 
-echo "Jangan lupa: izinkan perangkat USB Epson ke Linux di"
+echo "Jangan lupa: izinkan perangkat USB scanner ke Linux di"
 echo "Pengaturan Chromebook > Lanjutan > Developer > Lingkungan pengembangan Linux > USB."
 echo "Lalu cek scanner dengan perintah:  scanimage -L"

@@ -1,4 +1,4 @@
-# Scanly — Aplikasi Scan untuk Chromebook + Scanner Epson L3210
+# Scanly — Aplikasi Scan untuk Chromebook
 
 Scanly adalah aplikasi scan ringan yang berjalan di **Linux (Crostini)** di
 dalam Chromebook. Fungsinya mirip aplikasi scan sederhana:
@@ -17,7 +17,7 @@ dalam Chromebook. Fungsinya mirip aplikasi scan sederhana:
 - **Mode Demo** untuk mencoba penggabungan F4 tanpa scanner.
 
 > Catatan jujur: aplikasi ini sudah diuji dengan gambar contoh (sintetis)
-> dan diuji terbuka tanpa scanner. Scanner Epson L3210 asli **belum** diuji
+> dan diuji terbuka tanpa scanner. Scanner asli **belum** diuji
 > langsung oleh pembuatnya, jadi langkah pertama di Chromebook kamu adalah
 > memastikan scanner terdeteksi (lihat bagian Troubleshooting).
 
@@ -40,12 +40,12 @@ Linux dimatikan oleh admin. Dalam keadaan itu aplikasi ini tidak bisa
 dipasang; gunakan aplikasi Scan bawaan Chromebook untuk memindai, lalu
 olah hasilnya di Pdfly.
 
-## 2. Sambungkan dan izinkan scanner Epson ke Linux
+## 2. Sambungkan dan izinkan scanner ke Linux
 
-1. Nyalakan printer/scanner Epson L3210, sambungkan kabel USB ke Chromebook.
+1. Nyalakan printer/scanner kamu, sambungkan kabel USB ke Chromebook.
 2. Di Chromebook buka **Pengaturan → Lanjutan → Developer → Lingkungan
    pengembangan Linux → USB**.
-3. Cari perangkat **EPSON** (misalnya "L3210 Series"), lalu **nyalakan
+3. Cari perangkat scanner kamu, lalu **nyalakan
    izinnya** agar Linux boleh memakainya.
 4. Penting: selama perangkat USB diberikan ke Linux, Chromebook utama
    (ChromeOS) mungkin tidak bisa memakai printer itu untuk mencetak.
@@ -211,7 +211,7 @@ scanimage -L
 ```
 
 - **Hasilnya menyebut perangkat EPSON**, contoh:
-  `device 'epsonds:libusb:001:002' is a EPSON L3210 Series ...`
+  `device 'epson2:libusb:001:002' is a flatbed scanner ...`
   Artinya scanner siap. Buka Scanly dan klik **Deteksi Scanner**.
 - **Hasilnya "No scanners were identified"**, periksa berurutan:
   1. Scanner menyala dan kabel USB terpasang rapat (coba cabut-pasang).
@@ -247,7 +247,7 @@ scanimage -L
 
 ### Mau mencetak dari ChromeOS lagi
 
-Matikan izin USB Epson ke Linux (Pengaturan → Lanjutan → Developer →
+Matikan izin USB scanner ke Linux (Pengaturan → Lanjutan → Developer →
 Lingkungan pengembangan Linux → USB), supaya printer kembali dipakai
 ChromeOS.
 
@@ -275,4 +275,4 @@ python3 scanly.py --self-test  # uji gabung demo + GUI terbuka
 
 ---
 
-Dibuat untuk Chromebook + Epson L3210. Ukuran F4 yang dipakai: 215 × 330 mm.
+Dibuat untuk Chromebook dan scanner flatbed pada umumnya. Ukuran F4 yang dipakai: 215 × 330 mm.
