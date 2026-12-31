@@ -19,6 +19,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
+import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +40,155 @@ F4_MM = (215.0, 330.0)
 A4_MM = (210.0, 297.0)
 MODES = ("Color", "Gray", "Lineart")
 DPIS = (150, 200, 300, 600)
+
+# ---------------------------------------------------------------------------
+# Pembaruan otomatis (seperti aplikasi PWA: cek saat dibuka, bila online)
+# ---------------------------------------------------------------------------
+# Versi dibaca dari file VERSION di samping scanly.py; angka cadangan ini
+# dipakai bila file VERSION tidak ada (mis. salinan lama).
+_FALLBACK_VERSION = "1.0.0"
+UPDATE_VERSION_URL = ("https://raw.githubusercontent.com/"
+                      "misteradotz/scanly/main/VERSION")
+UPDATE_ZIP_URL = ("https://github.com/misteradotz/scanly/"
+                  "archive/refs/heads/main.zip")
+# Hanya file aplikasi ini yang boleh diganti saat update. File lain di
+# folder terpasang (termasuk hasil scan pengguna) tidak disentuh sama sekali.
+UPDATE_FILES = ("scanly.py", "VERSION", "scanly.png", "scanly-192.png",
+                "scanly.desktop", "README.md", "install.sh")
+
+
+def app_dir() -> Path:
+    """Folder tempat scanly.py yang sedang berjalan berada."""
+    return Path(__file__).resolve().parent
+
+
+def installed_dir() -> Path:
+    """Folder aplikasi terpasang yang menjadi target update.
+
+    Normalnya ~/.local/share/scanly (hasil install.sh). Bila Scanly
+    dijalankan portabel dari folder lain dan belum terpasang, folder
+    berjalan itulah yang diperbarui.
+    """
+    target = Path.home() / ".local" / "share" / "scanly"
+    if app_dir() == target or (target / "scanly.py").exists():
+        return target
+    return app_dir()
+
+
+def read_version(folder: Path | None = None) -> str:
+    try:
+        text = ((folder or app_dir()) / "VERSION").read_text(
+            encoding="utf-8").strip()
+        return text.splitlines()[0].strip() if text else _FALLBACK_VERSION
+    except Exception:
+        return _FALLBACK_VERSION
+
+
+APP_VERSION = read_version()
+
+
+def parse_version(text: str) -> tuple[int, ...]:
+    """Ubah 'v1.2.3' menjadi (1, 2, 3); bagian non-angka diabaikan."""
+    cleaned = text.strip().lstrip("vV").split("-")[0].split("+")[0]
+    parts = []
+    for chunk in cleaned.split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) or (0,)
+
+
+def is_newer(latest: str, current: str = APP_VERSION) -> bool:
+    a, b = parse_version(latest), parse_version(current)
+    width = max(len(a), len(b))
+    return a + (0,) * (width - len(a)) > b + (0,) * (width - len(b))
+
+
+def fetch_latest_version(url: str = UPDATE_VERSION_URL,
+                         timeout: float = 6.0) -> str:
+    """Ambil nomor versi terbaru dari GitHub. Melempar Exception bila gagal
+    (offline, timeout, dsb.) agar pemanggil bisa diam saja."""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": f"Scanly/{APP_VERSION}"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        text = response.read(256).decode("utf-8", "replace").strip()
+    if not text or not any(ch.isdigit() for ch in text):
+        raise ValueError(f"Isi VERSION tidak dikenal: {text!r}")
+    return text.splitlines()[0].strip()
+
+
+def _find_zip_root(zf: zipfile.ZipFile) -> str:
+    """Cari folder akar di dalam ZIP GitHub (mis. 'scanly-main/')."""
+    for name in zf.namelist():
+        if name.endswith("/scanly.py") and name.count("/") == 1:
+            return name[: -len("scanly.py")]
+    if "scanly.py" in zf.namelist():
+        return ""
+    raise ValueError("ZIP update tidak berisi scanly.py")
+
+
+def apply_update_zip(zip_path: Path, target_dir: Path,
+                     expected_version: str | None = None) -> str:
+    """Pasang isi ZIP update ke target_dir dengan aman.
+
+    - Hanya file di UPDATE_FILES yang diganti; file lain (hasil scan
+      pengguna, pengaturan, dsb.) tidak dihapus/diubah.
+    - scanly.py baru diperiksa sintaksnya dulu; bila rusak, update batal
+      dan aplikasi lama tetap utuh.
+    - Setiap file ditulis ke file sementara lalu diganti atomik.
+    Mengembalikan nomor versi baru.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as zf:
+        root = _find_zip_root(zf)
+        names = set(zf.namelist())
+        payloads: dict[str, bytes] = {}
+        for fname in UPDATE_FILES:
+            entry = root + fname
+            if entry in names:  # nama persis dari daftar putih, anti zip-slip
+                payloads[fname] = zf.read(entry)
+    if "scanly.py" not in payloads:
+        raise ValueError("ZIP update tidak berisi scanly.py")
+    # Periksa sintaks sebelum menyentuh aplikasi yang terpasang.
+    compile(payloads["scanly.py"].decode("utf-8"), "scanly.py", "exec")
+    new_version = expected_version or ""
+    if "VERSION" in payloads:
+        new_version = payloads["VERSION"].decode(
+            "utf-8", "replace").strip().splitlines()[0].strip()
+    if expected_version and new_version and \
+            parse_version(new_version) != parse_version(expected_version):
+        raise ValueError(
+            f"Versi di ZIP ({new_version}) tidak cocok dengan yang "
+            f"diumumkan ({expected_version})")
+    for fname, data in payloads.items():
+        dest = target_dir / fname
+        fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=".scanly-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp_name, dest)  # ganti atomik, file lain utuh
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    return new_version or APP_VERSION
+
+
+def download_and_apply_update(zip_url: str = UPDATE_ZIP_URL,
+                              target_dir: Path | None = None,
+                              expected_version: str | None = None,
+                              timeout: float = 60.0) -> str:
+    """Unduh ZIP main dari GitHub lalu pasang. Mengembalikan versi baru."""
+    target = target_dir or installed_dir()
+    request = urllib.request.Request(
+        zip_url, headers={"User-Agent": f"Scanly/{APP_VERSION}"})
+    with tempfile.TemporaryDirectory(prefix="scanly-update-") as tmp:
+        zip_path = Path(tmp) / "scanly-main.zip"
+        with urllib.request.urlopen(request, timeout=timeout) as response, \
+                open(zip_path, "wb") as fh:
+            shutil.copyfileobj(response, fh)
+        return apply_update_zip(zip_path, target, expected_version)
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +565,7 @@ def split_for_demo(doc: Image.Image, overlap: int = 260) -> tuple[Image.Image, I
 class ScanlyApp:
     def __init__(self, root: "tk.Tk") -> None:
         self.root = root
-        self.root.title(APP_NAME + " - Scan F4 di Chromebook")
+        self.root.title(f"{APP_NAME} {APP_VERSION} - Scan F4 di Chromebook")
         self.root.geometry("1180x760")
         self.root.minsize(900, 600)
 
@@ -425,12 +577,17 @@ class ScanlyApp:
         self.auto_shift: int = 0
         self._photo = None  # referensi PhotoImage agar tidak di-GC
         self._busy = False
+        self._updating = False
 
         self._build_ui()
         self.set_status("Siap. Klik 'Deteksi Scanner', atau buka gambar / "
                         "coba Mode Demo tanpa scanner.")
         # Deteksi awal di latar belakang; tidak masalah bila scanner tidak ada.
         self.root.after(300, self.detect_scanners)
+        # Cek update otomatis seperti Wordly: diam-diam di latar belakang,
+        # hanya mengganggu bila ada versi baru. Offline/gagal = abaikan.
+        if os.environ.get("SCANLY_NO_AUTO_UPDATE") != "1":
+            self.root.after(1500, lambda: self.check_for_update(auto=True))
 
     # -- tampilan -----------------------------------------------------------
     def _build_ui(self) -> None:
@@ -441,7 +598,14 @@ class ScanlyApp:
 
         ttk.Label(left, text=APP_NAME, font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
         ttk.Label(left, text="Scan A4 & Smart Scan F4\nuntuk Epson L3210",
-                  foreground="#555555").pack(anchor="w", pady=(0, 10))
+                  foreground="#555555").pack(anchor="w")
+        ver_row = ttk.Frame(left)
+        ver_row.pack(fill="x", pady=(2, 10))
+        ttk.Label(ver_row, text=f"Versi {APP_VERSION}",
+                  foreground="#555555").pack(side="left")
+        self.update_btn = ttk.Button(ver_row, text="Cek Update",
+                                     command=lambda: self.check_for_update())
+        self.update_btn.pack(side="right")
 
         ttk.Label(left, text="Scanner:").pack(anchor="w")
         self.scanner_var = tk.StringVar(value="(belum terdeteksi)")
@@ -541,6 +705,109 @@ class ScanlyApp:
 
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
+
+    # -- pembaruan otomatis -------------------------------------------------
+    def check_for_update(self, auto: bool = False) -> None:
+        """Cek versi terbaru di GitHub (latar belakang, tidak memblokir GUI).
+
+        auto=True (saat aplikasi dibuka): diam bila offline/sudah terbaru.
+        Manual (tombol Cek Update): selalu beri kabar hasilnya.
+        """
+        if self._updating:
+            return
+        if not auto:
+            self.set_status("Mengecek update...")
+            self.update_btn.config(state="disabled")
+
+        def worker() -> None:
+            try:
+                latest = fetch_latest_version()
+            except Exception as exc:  # offline/timeout: jangan ganggu
+                self.root.after(0, lambda: self._update_check_failed(
+                    auto, exc))
+                return
+            self.root.after(0, lambda: self._update_check_done(auto, latest))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _update_check_failed(self, auto: bool, exc: Exception) -> None:
+        self.update_btn.config(state="normal")
+        if auto:
+            return  # offline saat dibuka: aplikasi jalan normal saja
+        self.set_status("Tidak bisa mengecek update (offline?). "
+                        "Scanly tetap bisa dipakai.")
+        messagebox.showwarning(
+            APP_NAME, "Tidak bisa mengecek update. Periksa koneksi "
+            f"internet, lalu coba lagi.\n\n({exc})")
+
+    def _update_check_done(self, auto: bool, latest: str) -> None:
+        self.update_btn.config(state="normal")
+        if not is_newer(latest):
+            if not auto:
+                self.set_status(f"Sudah versi terbaru ({APP_VERSION}).")
+                messagebox.showinfo(
+                    APP_NAME, f"Scanly sudah versi terbaru ({APP_VERSION}).")
+            return
+        if messagebox.askyesno(
+                APP_NAME,
+                f"Versi baru Scanly {latest} tersedia "
+                f"(sekarang {APP_VERSION}).\n\n"
+                "Unduh dan pasang sekarang? Hasil scan kamu tidak "
+                "akan dihapus."):
+            self._install_update(latest)
+        else:
+            self.set_status(f"Update {latest} tersedia; klik Cek Update "
+                            "kapan pun untuk memasangnya.")
+
+    def _install_update(self, latest: str) -> None:
+        self._updating = True
+        self.update_btn.config(state="disabled")
+        self.set_status(f"Mengunduh update Scanly {latest}...")
+
+        def worker() -> None:
+            try:
+                new_version = download_and_apply_update(
+                    expected_version=latest)
+            except Exception as exc:
+                self.root.after(0, lambda: self._update_install_failed(exc))
+                return
+            self.root.after(0, lambda: self._update_installed(new_version))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _update_install_failed(self, exc: Exception) -> None:
+        self._updating = False
+        self.update_btn.config(state="normal")
+        self.set_status("Update gagal; Scanly versi sekarang tetap jalan.")
+        messagebox.showerror(
+            APP_NAME, "Update gagal dipasang, aplikasi lama tetap utuh "
+            f"dan bisa dipakai.\n\n({exc})")
+
+    def _update_installed(self, new_version: str) -> None:
+        self._updating = False
+        self.update_btn.config(state="normal")
+        self.set_status(f"Update ke versi {new_version} selesai.")
+        unsaved = self.current is not None or self.top_img is not None \
+            or self.bottom_img is not None
+        warning = ("\n\nPerhatian: gambar yang sedang dibuka dan belum "
+                   "disimpan akan hilang bila restart sekarang."
+                   if unsaved else "")
+        if messagebox.askyesno(
+                APP_NAME,
+                f"Scanly {new_version} sudah terpasang.{warning}\n\n"
+                "Restart Scanly sekarang untuk memakai versi baru?"):
+            self._restart()
+        else:
+            messagebox.showinfo(
+                APP_NAME, "Versi baru akan dipakai saat Scanly "
+                "dibuka berikutnya.")
+
+    def _restart(self) -> None:
+        script = installed_dir() / "scanly.py"
+        if not script.exists():
+            script = app_dir() / "scanly.py"
+        self.root.destroy()
+        os.execv(sys.executable, [sys.executable, str(script)])
 
     # -- pratinjau ----------------------------------------------------------
     def show_current(self) -> None:
@@ -841,7 +1108,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--self-test", action="store_true",
                         help="uji gabung demo + GUI tanpa scanner, lalu keluar")
+    parser.add_argument("--version", action="store_true",
+                        help="tampilkan versi Scanly, lalu keluar")
+    parser.add_argument("--no-update-check", action="store_true",
+                        help="jangan cek update otomatis saat dibuka")
     args = parser.parse_args(argv)
+    if args.version:
+        print(f"{APP_NAME} {APP_VERSION}")
+        return 0
+    if args.no_update_check:
+        os.environ["SCANLY_NO_AUTO_UPDATE"] = "1"
     if args.self_test:
         return run_self_test()
     if tk is None:

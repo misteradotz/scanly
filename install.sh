@@ -22,7 +22,10 @@ DESKTOP_DIR="$HOME/.local/share/applications"
 echo "=== Memasang aplikasi ke $APP_DIR ==="
 mkdir -p "$APP_DIR" "$BIN_DIR" "$ICON_DIR" "$DESKTOP_DIR"
 cp scanly.py "$APP_DIR/"
+cp VERSION "$APP_DIR/"
 cp scanly.png "$APP_DIR/"
+cp scanly-192.png "$APP_DIR/" 2>/dev/null || true
+cp README.md "$APP_DIR/" 2>/dev/null || true
 cp scanly.png "$ICON_DIR/scanly.png"
 
 cat > "$BIN_DIR/scanly" <<'EOF'
@@ -43,6 +46,10 @@ echo "=== Selesai ==="
 echo "Jalankan dari menu aplikasi: buka Launcher > folder Linux > Scanly"
 echo "Atau dari Terminal Linux:   scanly"
 echo "   (bila perintah tidak ditemukan, pakai: ~/.local/bin/scanly)"
+echo
+echo "Scanly $(cat VERSION 2>/dev/null || echo '') terpasang. Update berikutnya"
+echo "otomatis: saat Scanly dibuka dan online, versi baru dari GitHub"
+echo "ditawarkan untuk dipasang; hasil scan kamu tidak dihapus."
 echo
 echo "Jangan lupa: izinkan perangkat USB Epson ke Linux di"
 echo "Pengaturan Chromebook > Lanjutan > Developer > Lingkungan pengembangan Linux > USB."

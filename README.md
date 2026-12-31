@@ -172,7 +172,35 @@ didapat dari scan Gray/Color 300 DPI yang lurus dan jelas. Bila tombol OCR
 memberi pesan Tesseract belum terpasang, jalankan lagi `bash install.sh`
 saat terhubung internet.
 
-## 8. Troubleshooting
+## 8. Update otomatis
+
+Seperti Wordly dan kawan-kawan, Scanly memperbarui dirinya sendiri:
+
+1. Setiap Scanly dibuka dan Chromebook terhubung internet, Scanly
+   mengecek versi terbaru di GitHub
+   (`github.com/misteradotz/scanly`, file `VERSION`) di latar belakang.
+2. Bila ada versi baru, muncul tawaran memasangnya. Klik **Ya**, Scanly
+   mengunduh versi baru dan mengganti file aplikasinya di
+   `~/.local/share/scanly`.
+3. Setelah selesai, Scanly menawarkan restart. Klik **Ya** untuk langsung
+   memakai versi baru, atau **Tidak** untuk memakainya saat Scanly dibuka
+   berikutnya. Bila ada gambar yang belum disimpan, Scanly memperingatkan
+   dulu sebelum restart.
+4. Hasil scan dan file kamu **tidak dihapus** oleh update; yang diganti
+   hanya file aplikasi Scanly.
+5. Bila offline atau pengecekan gagal, tidak ada pesan mengganggu dan
+   Scanly tetap jalan normal seperti biasa.
+
+Mau mengecek sendiri? Klik tombol **Cek Update** di panel kiri, di samping
+nomor versi. Nomor versi yang sedang dipakai juga tampil di sana dan di
+judul jendela.
+
+Catatan: update otomatis ini baru bekerja mulai versi yang sudah
+memilikinya. Bila Scanly kamu masih versi lama tanpa tombol Cek Update,
+unduh ZIP terbaru dari GitHub sekali ini saja lalu jalankan lagi
+`bash install.sh`; update berikutnya akan otomatis.
+
+## 9. Troubleshooting
 
 ### Scanner tidak terdeteksi
 
@@ -223,7 +251,7 @@ Matikan izin USB Epson ke Linux (Pengaturan → Lanjutan → Developer →
 Lingkungan pengembangan Linux → USB), supaya printer kembali dipakai
 ChromeOS.
 
-## 9. Isi folder ini
+## 10. Isi folder ini
 
 | File | Fungsi |
 | --- | --- |
@@ -232,13 +260,16 @@ ChromeOS.
 | `scanly.desktop` | Menu aplikasi (Launcher folder Linux) |
 | `scanly.png` | Ikon aplikasi 512×512 |
 | `scanly-192.png` | Ikon aplikasi 192×192 |
+| `VERSION` | Nomor versi aplikasi (dibaca update otomatis) |
 | `test_stitch.py` | Uji algoritma gabung dengan gambar sintetis |
+| `test_update.py` | Uji logika update otomatis (mock lokal) |
 | `README.md` | Panduan ini |
 
 Uji mandiri (tanpa scanner):
 
 ```bash
 python3 test_stitch.py          # uji penggabungan F4
+python3 test_update.py          # uji update otomatis (tanpa internet)
 python3 scanly.py --self-test  # uji gabung demo + GUI terbuka
 ```
 
