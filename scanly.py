@@ -732,15 +732,6 @@ class ScanlyApp:
         ttk.Button(left, text="Terapkan Geser Sambungan",
                    command=self.merge_f4).pack(fill="x", pady=2)
 
-        ttk.Separator(left).pack(fill="x", pady=12)
-        ttk.Label(left, text="Tanpa scanner", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
-        ttk.Button(left, text="Buka Gambar (1 halaman)",
-                   command=lambda: self.open_image("single")).pack(fill="x", pady=(4, 2))
-        ttk.Button(left, text="Buka Potongan Atas F4...",
-                   command=lambda: self.open_image("top")).pack(fill="x", pady=2)
-        ttk.Button(left, text="Buka Potongan Bawah F4...",
-                   command=lambda: self.open_image("bottom")).pack(fill="x", pady=2)
-
         # Panel kanan: pratinjau + alat edit + simpan.
         tools = ttk.Frame(right)
         tools.pack(fill="x")
