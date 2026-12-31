@@ -681,14 +681,29 @@ def stitch_images(top: Image.Image, bottom: Image.Image,
                         rotation_deg=rotation_deg)
 
 
+def f4_size_mm(width: int, height: int) -> tuple[float, float]:
+    """Ukuran F4 (mm) mengikuti orientasi gambar.
+
+    Gambar lebih lebar daripada tinggi memakai F4 landscape
+    (330 x 215 mm); gambar portrait/persegi memakai F4 portrait
+    (215 x 330 mm). Tanpa ini dokumen landscape hasil Smart Scan F4
+    tersimpan kecil di tengah kanvas portrait.
+    """
+    if width > height:
+        return (F4_MM[1], F4_MM[0])
+    return F4_MM
+
+
 def fit_to_f4(img: Image.Image, dpi: int = 300) -> Image.Image:
     """Letakkan gambar di kanvas putih tepat seukuran F4 pada DPI tertentu.
 
-    Gambar diskalakan proporsional (tidak ditarik/stretch) lalu diletakkan
+    Orientasi kanvas mengikuti gambar (landscape/portrait). Gambar
+    diskalakan proporsional (tidak ditarik/stretch) lalu diletakkan
     di tengah; sisa ruang menjadi margin putih.
     """
-    target_w = round(F4_MM[0] / 25.4 * dpi)
-    target_h = round(F4_MM[1] / 25.4 * dpi)
+    size_mm = f4_size_mm(img.width, img.height)
+    target_w = round(size_mm[0] / 25.4 * dpi)
+    target_h = round(size_mm[1] / 25.4 * dpi)
     fitted = ImageOps.contain(img.convert("RGB"), (target_w, target_h),
                               Image.LANCZOS)
     canvas = Image.new("RGB", (target_w, target_h), "white")
@@ -763,13 +778,12 @@ def save_multipage_pdf(images, path, dpi: int = 300):
 
     JPEG halaman temp ditanam langsung ke PDF (tanpa decode semua halaman
     ke memori), dipasang proporsional di tengah halaman F4 tanpa stretch.
+    Orientasi tiap halaman mengikuti gambarnya (landscape/portrait).
     """
     path = Path(path)
     items = list(images)
     if not items:
         raise ValueError("Belum ada halaman di antrean.")
-    page_w = F4_MM[0] / 25.4 * 72
-    page_h = F4_MM[1] / 25.4 * 72
     offsets: list[int] = []
     with open(path, "wb") as fh:
         def write_obj(num: int, body: bytes) -> None:
@@ -784,6 +798,9 @@ def save_multipage_pdf(images, path, dpi: int = 300):
         write_obj(2, f"<< /Type /Pages /Kids [{kids}] /Count {len(items)} >>".encode())
         for i, item in enumerate(items):
             data, iw, ih = _jpeg_bytes(item)  # satu halaman saja di memori
+            size_mm = f4_size_mm(iw, ih)
+            page_w = size_mm[0] / 25.4 * 72
+            page_h = size_mm[1] / 25.4 * 72
             scale = min(page_w / iw, page_h / ih)
             w, h = iw * scale, ih * scale
             x, y = (page_w - w) / 2, (page_h - h) / 2

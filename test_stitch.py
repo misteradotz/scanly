@@ -5,6 +5,7 @@ Jalankan:  python3 test_stitch.py
 Tidak butuh scanner dan tidak butuh layar.
 """
 
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -13,8 +14,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from scanly import (enhance_image, fit_to_f4, make_demo_document,
-                       resolve_save_path, save_image, split_for_demo,
-                       stitch_images)
+                       resolve_save_path, save_image, save_multipage_pdf,
+                       split_for_demo, stitch_images)
 
 
 def test_exact_overlap() -> None:
@@ -282,6 +283,44 @@ def test_save_f4() -> None:
             print(f"[simpan] format {fmt} tersimpan sebagai {ext}")
         assert resolve_save_path("a/b", "JPG").suffix == ".jpg"
         assert resolve_save_path("a/b.png", "PDF").suffix == ".pdf"
+
+        # Orientasi kanvas mengikuti gambar: landscape -> F4 330x215 mm,
+        # portrait -> F4 215x330 mm, untuk JPG/PNG/PDF, tanpa stretch.
+        landscape = make_demo_document(width=1400, height=900)
+        portrait = make_demo_document(width=900, height=1400)
+        fitted_land = fit_to_f4(landscape, dpi=150)
+        assert (fitted_land.width, fitted_land.height) == (
+            round(330 / 25.4 * 150), round(215 / 25.4 * 150)), fitted_land.size
+        for img, label, want in (
+                (landscape, "landscape",
+                 (round(330 / 25.4 * 150), round(215 / 25.4 * 150))),
+                (portrait, "portrait",
+                 (round(215 / 25.4 * 150), round(330 / 25.4 * 150)))):
+            for fmt in ("JPG", "PNG"):
+                path = save_image(img, Path(tmp) / f"{label}.bin",
+                                  dpi=150, fmt=fmt)
+                with Image.open(path) as saved:
+                    assert saved.size == want, (label, fmt, saved.size)
+            path = save_image(img, Path(tmp) / f"{label}.bin",
+                              dpi=150, fmt="PDF")
+            box = re.search(rb"/MediaBox \[ *0 0 ([\d.]+) ([\d.]+) *\]",
+                            path.read_bytes())
+            assert box, (label, "MediaBox tidak ditemukan")
+            page_w, page_h = float(box.group(1)), float(box.group(2))
+            assert abs(page_w - want[0] / 150 * 72) < 1.0, (label, page_w)
+            assert abs(page_h - want[1] / 150 * 72) < 1.0, (label, page_h)
+            print(f"[orientasi] {label} JPG/PNG {want[0]}x{want[1]} px, "
+                  f"PDF {page_w:.1f}x{page_h:.1f} pt")
+
+        # PDF banyak halaman: orientasi tiap halaman mengikuti gambarnya.
+        multi = save_multipage_pdf([landscape, portrait],
+                                   Path(tmp) / "campuran.pdf", dpi=150)
+        boxes = re.findall(rb"/MediaBox \[ *0 0 ([\d.]+) ([\d.]+) *\]",
+                           multi.read_bytes())
+        assert len(boxes) == 2, boxes
+        assert float(boxes[0][0]) > float(boxes[0][1]), boxes[0]
+        assert float(boxes[1][0]) < float(boxes[1][1]), boxes[1]
+        print("[orientasi] PDF banyak halaman campuran landscape+portrait benar")
 
 
 if __name__ == "__main__":
