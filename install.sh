@@ -9,7 +9,7 @@ echo "=== Scanly: memasang paket yang dibutuhkan ==="
 echo "Kamu mungkin diminta kata sandi Linux (bila ada). Ini wajar."
 sudo apt-get update
 # Paket inti: scanner (SANE), GUI (Tkinter), gambar (Pillow), hitung (NumPy).
-sudo apt-get install -y sane-utils python3 python3-tk python3-pil python3-pil.imagetk python3-numpy
+sudo apt-get install -y sane-utils python3 python3-tk python3-pil python3-pil.imagetk python3-numpy libnotify-bin
 # OCR opsional: tesseract + bahasa Indonesia bila tersedia di repo.
 sudo apt-get install -y tesseract-ocr || echo "Tesseract tidak terpasang; OCR akan nonaktif, scan tetap jalan."
 sudo apt-get install -y tesseract-ocr-ind || echo "Bahasa Indonesia untuk OCR tidak tersedia; OCR memakai bahasa Inggris."

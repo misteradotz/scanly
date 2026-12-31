@@ -747,6 +747,15 @@ class ScanlyApp:
     def set_status(self, text: str) -> None:
         self.status_var.set(text)
 
+    def notify_done(self, title: str, message: str) -> None:
+        try: self.root.bell()
+        except Exception: pass
+        exe = shutil.which("notify-send")
+        if exe:
+            try: subprocess.Popen([exe, "-a", APP_NAME, title, message])
+            except Exception: pass
+        self.set_status(message)
+
     def set_progress(self, pct: float) -> None:
         pct=max(0.0,min(100.0,pct)); self.progress["value"]=pct
         self.progress_label.config(text=f"{pct:.0f}%")
@@ -950,6 +959,7 @@ class ScanlyApp:
         else:
             self.set_current(img, f"Scan A4 {dpi} DPI selesai. "
                                   "Simpan sebagai JPG/PNG/PDF bila sudah pas.")
+        self.notify_done("Scanly selesai", self.status_var.get())
 
     def _scan_failed(self, message: str) -> None:
         self._busy = False
